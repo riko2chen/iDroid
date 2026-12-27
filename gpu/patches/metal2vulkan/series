@@ -92,3 +92,4 @@ Runtime-disable-tile-image-reads-on-Mali-r49p1.patch
 AIR-bind-program-scope-textures-and-samplers-as-para.patch
 Runtime-make-a-heap-texture-an-image-of-its-own-wher.patch
 Runtime-use-a-second-Vulkan-queue-for-presenting-on-.patch
+Runtime-support-external-memory-drawables-in-GENERAL.patch
