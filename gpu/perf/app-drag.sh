@@ -4,10 +4,11 @@
 # the app, excluding the first log interval which includes time before touch.
 set -euo pipefail
 case ${1:-home} in
-    home|widgets) ;;
-    *) echo "usage: $0 [home|widgets]" >&2; exit 2 ;;
+    home|widgets|duo-inner|duo-cover) ;;
+    *) echo "usage: $0 [home|widgets|duo-inner|duo-cover]" >&2; exit 2 ;;
 esac
 adb shell -T sh -s "${1:-home}" <<'ANDROID' | awk '
+$1 == "cover" { cover = 1; next }
 # SurfaceFlinger keeps a short rolling history. Only count new presentations.
 $1 == "battery" { printf "Battery temperature %.1f C\n", $2 / 10 }
 $1 == "before" || $1 == "present" {
@@ -47,8 +48,8 @@ $1 == "before" || $1 == "present" {
     copy_ms += $3 * $10
 }
 END {
-    if (intervals < 3) { print "Too few display samples" > "/dev/stderr"; exit 1 }
-    printf "\n%d frames in %.2f s, %.1f FPS delivered to the app\n", frames, seconds, frames / seconds
+    if (!cover && intervals < 3) { print "Too few display samples" > "/dev/stderr"; exit 1 }
+    if (!cover) printf "\n%d frames in %.2f s, %.1f FPS delivered to the app\n", frames, seconds, frames / seconds
     # As in present.py, take the earliest presentation of each buffer across both
     # snapshots, then sort the distinct refreshes after the pre-drag cutoff.
     for (ready in first) {
@@ -61,7 +62,7 @@ END {
     for (j = 2; j <= count; j++) {
         gap = (times[j] - times[j-1]) / 1e6
         sum += gap
-        # Insertion sort for the percentiles (at most 127 intervals).
+        # Insertion sort for the percentiles (up to 127 intervals per snapshot).
         i = ++samples
         while (i > 1 && gaps[i-1] > gap) { gaps[i] = gaps[i-1]; i-- }
         gaps[i] = gap
@@ -72,6 +73,7 @@ END {
         printf "SurfaceFlinger last %d gaps: %.1f FPS, median %.1f ms, p95 %.1f ms\n", \
             samples, 1000*samples/sum, median, gaps[int((95*samples+99)/100)]
     }
+    if (cover && samples < 2) { print "Too few cover samples" > "/dev/stderr"; exit 1 }
     if (buffers) printf "%.1f render passes per compositor buffer\n", passes / buffers
     if (completed) printf "%.2f ms GPU time per completed compositor buffer\n", gpu_ms / completed
     if (swaps) printf "Mean swap wait %.2f ms, copy %.2f ms\n", wait_ms / swaps, copy_ms / swaps
@@ -82,7 +84,9 @@ size=$(wm size | awk '/size: [0-9]+x[0-9]+$/ {s=$NF} END {print s}')
 w=${size%x*}
 h=${size#*x}
 [ "$w" -gt 0 ] && [ "$h" -gt "$w" ] || { echo "Expected portrait dimensions" >&2; exit 1; }
-log() { run-as dev.idroid.panel "$@" files/gpu-host.log; }
+file=files/gpu-host.log
+case "$1" in duo-*) file=files/duo/gpu-host.log ;; esac
+log() { run-as dev.idroid.panel "$@" "$file"; }
 drag() {
     dumpsys window | grep mCurrentFocus | grep -qE 'dev[.]idroid[.]panel/(dev[.]idroid[.]panel)?[.]MainActivity' ||
         { echo "iDroid lost focus" >&2; exit 1; }
@@ -98,6 +102,12 @@ if [ "$1" = widgets ]; then
 fi
 dumpsys battery | awk '$1 == "temperature:" {print "battery", $2}'
 layer=$(dumpsys SurfaceFlinger --list | grep -oE 'iDroid panel#[0-9]+' | head -1)
+# The Duo cover is posted by the SurfaceView canvas. The inner GPU
+# layer stays allocated while hidden, so do not sample it on the cover.
+if [ "$1" = duo-cover ]; then
+    echo cover
+    layer=$(dumpsys SurfaceFlinger --list | sed -n 's/^RequestedLayerState{\(.*SurfaceView.*idroid.*(BLAST).*#[0-9]*\) parentId=.*/\1/p' | head -1)
+fi
 latency() {
     dumpsys SurfaceFlinger --latency "$layer" | awk -v tag="$1" 'NF == 3 {print tag, $1, $2, $3}'
 }
@@ -105,8 +115,10 @@ if [ -n "$layer" ]; then latency before; fi
 start=$(log stat -c %s)
 for i in 1 2 3 4 5 6; do
     drag "$right" "$left"
+    if [ -n "$layer" ] && [ "${1#duo-}" != "$1" ]; then latency present; fi
     drag "$left" "$right"
+    if [ -n "$layer" ] && [ "${1#duo-}" != "$1" ]; then latency present; fi
 done
-log tail -c +$((start + 1))
+if [ "$1" != duo-cover ]; then log tail -c +$((start + 1)); fi
 if [ -n "$layer" ]; then latency present; fi
 ANDROID

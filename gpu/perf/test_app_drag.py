@@ -10,7 +10,7 @@ SCRIPT = Path(__file__).with_name("app-drag.sh")
 
 
 class AppDragTest(unittest.TestCase):
-    def measure(self, after, before="", layer="iDroid panel#42"):
+    def measure(self, after, before="", layer="iDroid panel#42", mode="home"):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             # Run the device heredoc locally. The first swipe changes the snapshot.
@@ -41,9 +41,10 @@ fi""",
             (root / "before").write_text(before)
             (root / "after").write_text(after)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LAYER=layer, LC_ALL="C")
-            result = subprocess.run(["bash", str(SCRIPT.resolve())], cwd=tmp, env=env,
+            result = subprocess.run(["bash", str(SCRIPT.resolve()), mode], cwd=tmp, env=env,
                                     capture_output=True, text=True, timeout=10, check=True)
-            self.assertIn("110 frames in 2.00 s, 55.0 FPS delivered to the app", result.stdout)
+            if mode != "duo-cover":
+                self.assertIn("110 frames in 2.00 s, 55.0 FPS delivered to the app", result.stdout)
             return result.stdout
 
     def test_repeated_buffer(self):
@@ -85,6 +86,13 @@ fi""",
 1 70000000 69000000
 """)
         self.assertNotIn("SurfaceFlinger", output)
+
+    def test_cover_uses_canvas_without_gpu_delivery(self):
+        output = self.measure("1 10000000 9\n1 20000000 19\n1 30000000 29\n",
+                              layer="RequestedLayerState{SurfaceView idroid (BLAST)#123 parentId=2}",
+                              mode="duo-cover")
+        self.assertIn("SurfaceFlinger last 2 gaps: 100.0 FPS", output)
+        self.assertNotIn("delivered to the app", output)
 
     def test_missing_layer(self):
         self.assertNotIn("SurfaceFlinger", self.measure("", layer=""))

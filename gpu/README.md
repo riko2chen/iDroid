@@ -426,6 +426,11 @@ then reports frames delivered to the app divided by elapsed sample time.
 Where SurfaceFlinger reports presentation timestamps, the script also prints
 the rate and median and 95th-percentile frame gaps from the end of the run (up
 to 127 gaps). These are the frames Android presented on the panel layer.
+For Duo use `gpu/perf/app-drag.sh duo-inner` on the open screen and
+`gpu/perf/app-drag.sh duo-cover` on the closed one with inner relay enabled.
+Duo samples the rolling history after each swipe and de-duplicates the
+overlap. The elapsed time includes the pauses between swipes. On the cover
+only the SurfaceView canvas presents, so the hidden GPU layer is excluded.
 The compositor's render passes per posted command buffer, GPU time per
 completed buffer, and mean swap wait and copy times come from separate log
 intervals that can overlap the start and end of the run.
