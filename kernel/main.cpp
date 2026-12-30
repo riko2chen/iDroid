@@ -308,6 +308,11 @@ int main(int argc, char** argv) {
     iokit::g_panel_height = phone.panel_height;
     iokit::g_panel_ppi = phone.panel_ppi;
   }
+  if (iokit::g_duo_inner_relay && identity::get().panel2_width && iokit::g_panel_width &&
+      uint64_t(iokit::g_panel_width) * iokit::g_panel_height <= 1600000) {
+    hostlink::g_scan_limit = 120;
+    logf("Duo: refresh %d Hz, cover scan limit %d Hz", hostlink::g_refresh_hz, hostlink::g_scan_limit);
+  }
   // Determine System-volume seal policy once from the host-selected guest root and preserve
   // it across all guest fork/exec calls (never derived from guest Mach-O metadata).
   darwin::g_macos_ssv = identity::mac();

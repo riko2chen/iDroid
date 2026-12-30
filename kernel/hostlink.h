@@ -274,7 +274,7 @@ void gamepad_motor(unsigned slot, uint32_t report);
 
 // The picture: what the framebuffer shows now, BGRA8 or RGBA16F rows. The link
 // reads it between lock and unlock (lock: false if there is none), when it is told the
-// picture changed and has a client to send it to: at most kMaxFps times a second, and
+// picture changed and has a client to send it to: at most the scanout limit, and
 // not at all if what it reads is what it sent last.
 struct Picture {
   const uint8_t* pixels;
@@ -284,6 +284,12 @@ struct Picture {
   bool bgr10xr = false;  // 10-bit extended-range BGR in 32 bits (MTLPixelFormatBGR10_XR)
 };
 inline constexpr int kMaxFps = 60;
+// A small Duo cover uses this path even with GPU compositing enabled.
+// Keep the ordinary CPU and remote viewers at the original ceiling.
+inline int g_scan_limit = kMaxFps;
+constexpr int scan_rate(int hz, int ceiling) {
+  return hz > 0 && hz < ceiling ? hz : ceiling;
+}
 // Nominal-deadline scanout pacer: advances `next_scan_us` by the full refresh period while
 // allowing bounded early delivery (period / 10) for VSync jitter. Steady refresh-rate swaps
 // do not phase-beat against the throttle, idle gaps reset the deadline without accumulating

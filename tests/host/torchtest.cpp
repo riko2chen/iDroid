@@ -34,6 +34,7 @@
 #include "../../kernel/signals.h"
 #include "../../kernel/torch.h"
 #include "../../kernel/wifi.h"
+#include "../../kernel/xr_scan.h"
 
 namespace idroid {
 namespace identity { bool mac() { return false; } }
@@ -661,10 +662,36 @@ static void test_panel_cursor_protocol() {
   hostlink::set_scanout(nullptr, nullptr);
 }
 
+void test_xr_scan() {
+  // Exercise all component values, arbitrary high bits and each tail length.
+  uint32_t src[1032];
+  uint8_t dst[sizeof src];
+  for (unsigned i = 0; i < 1032; ++i)
+    src[i] = (i << 30) | ((i * 7 % 1024) << 20) | ((i * 3 % 1024) << 10) | (i % 1024);
+  for (unsigned width = 1024; width < 1032; ++width) {
+    memset(dst, 0x55, sizeof dst);
+    uint64_t a = 1, b = 2, c = 3, d = 4;
+    hostlink::scan_xr(reinterpret_cast<const uint8_t*>(src), dst, width, a, b, c, d);
+    bool exact = dst[4 * width] == 0x55;
+    for (unsigned x = 0; x < width; ++x) {
+      for (int ch = 0; ch < 3; ++ch) {
+        int v = (src[x] >> (20 - 10 * ch)) & 1023;
+        int expected = v <= 384 ? 0 : v >= 894 ? 255 : ((v - 384) * 255 + 255) / 510;
+        exact &= dst[4 * x + ch] == expected;
+      }
+      exact &= dst[4 * x + 3] == 255;
+    }
+    check(exact, "BGR10_XR channel order, saturation and tail");
+  }
+}
+
 void test_scanout_pacer() {
   // Faster-than-refresh input must stay capped at cap_fps over sustained intervals rather than
   // accumulating the early-delivery jitter allowance into a higher sustained scan rate.
-  for (int cap_fps : {30, 60}) {
+  static_assert(hostlink::scan_rate(120, 60) == 60);
+  static_assert(hostlink::scan_rate(90, 120) == 90);
+  static_assert(hostlink::scan_rate(144, 120) == 120);
+  for (int cap_fps : {30, 60, 90, 120}) {
     hostlink::ScanPacer pacer;
     uint64_t now = 1000000ULL;  // start away from 0
     const uint64_t end = now + 10000000ULL;  // 10 seconds
@@ -741,6 +768,7 @@ int main() {
   test_inherited_descriptor_writes();
   test_wronly_packet_mode();
   test_panel_cursor_protocol();
+  test_xr_scan();
   test_scanout_pacer();
   if (failures != 0) {
     fprintf(stderr, "%d torchtest failure(s)\n", failures);
