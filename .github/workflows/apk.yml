@@ -81,13 +81,26 @@ jobs:
           key: ${{ steps.key.outputs.key }}
           lookup-only: true
 
+      # Keep git fetches on Linux. The self-hosted Mac only needs the build inputs.
+      - name: Prepare Mac sources
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          scripts/gpu-sources.sh reims-vgpu
+          git archive -o mac.tar HEAD
+          tar --exclude=.git -rf mac.tar work/src/reims-vgpu
+      - uses: actions/upload-artifact@v7
+        if: steps.kept.outputs.cache-hit != 'true'
+        with:
+          name: mac-sources
+          path: mac.tar
+          retention-days: 1
+
   ios:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
     runs-on: [self-hosted, macOS, ARM64, xcode-27]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
       - name: Xcode
         run: |
           DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
@@ -100,19 +113,18 @@ jobs:
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version
 
-      # The Metal bundles are built from reims-vgpu's guest sources and gpu/bundle alone: kept by
-      # themselves as well, so that a change to guest/ does not build them again.
-      - uses: actions/cache@v6
-        id: bundle
+      - uses: actions/download-artifact@v8
         with:
-          path: |
-            build/gpu/bundle/reims-graphics.bundle
-            build/gpu/bundle-watch/reims-graphics.bundle
-            build/gpu/bundle-mac/reims-graphics.bundle
-          key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
+          name: mac-sources
+          path: ${{ runner.temp }}/sources
+      - name: Unpack in a fresh directory
+        run: |
+          mkdir "source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          tar -xf "$RUNNER_TEMP/sources/mac.tar" -C "source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
       - name: Camera provider, mirroring encoder, speaker driver, IPA installer, DNS bridge, location and cellular daemons
         run: |
+          cd "source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           scripts/build-camera.sh
           scripts/build-airplay.sh
           scripts/build-audio.sh
@@ -122,16 +134,16 @@ jobs:
           scripts/build-location.sh
           scripts/build-cellular.sh
       - name: CarPlay display encoder tests
-        run: scripts/test-ftvc.sh
+        run: source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/scripts/test-ftvc.sh
       - name: Metal bundles
-        if: steps.bundle.outputs.cache-hit != 'true'
         run: |
-          scripts/gpu-sources.sh reims-vgpu
+          cd "source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
 
       # One archive, which keeps the files' modes as they are: an artifact's files lose them.
       - name: Pack
         run: |
+          cd "source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-airplay guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
             guest-location guest-cellular guest-stopwatch \
@@ -141,9 +153,12 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ios
-          path: build/ios/
+          path: source-${{ github.run_id }}-${{ github.run_attempt }}/build/ios/
           retention-days: 1
           if-no-files-found: error
+      - name: Clean up this build
+        if: always()
+        run: rm -rf "source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 
   build:
     needs: [ios-kept, ios]
