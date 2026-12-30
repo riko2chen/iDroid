@@ -11,13 +11,31 @@ import android.view.Display;
  * 1398 x 2034, and the inner one it unfolds to, 2007 x 2853, both at 460 pixels an inch and @3x.
  * iOS has both from boot on (fwprep's identity) and moves to the one the hinge says
  * (MainActivity tells it the foldable's hinge and screen in use, DuoHinge), as the Duo does.
- * Each keeps the Duo's own size: SpringBoard knows the Duo's screens by their sizes in points
- * (SpringBoardHome's screen type, from the main screen's), and lays out its Home Screen, Dock
- * and status bar for them; a panel of the Android screen's shape is another screen to it, laid
- * out for no device at all. PanelView fits the picture to the host without stretching it.
+ * Keep the native point sizes by default. The V2436A's portrait panels (1172 x 2748
+ * and 2200 x 2480) use matching aspect ratios at 2x. Keep 390 points across on the
+ * cover and 844 on the inner screen for SpringBoard and two-column layouts.
  */
 final class DuoDisplay {
-    static final int[] OUTER = {1398, 2034}, INNER = {2007, 2853};
+    private static final int[] OUTER = {1398, 2034}, INNER = {2007, 2853};
+    private static final int[] COVER_2X = {780, 1828}, BOOK_2X = {1688, 1902};
+    private static volatile boolean fit = "V2436A".equals(android.os.Build.MODEL);
+
+    // Resolve before Gpu.start so the relay, view and guest always agree.
+    static void configure(java.util.List<String> extra) {
+        fit = "V2436A".equals(android.os.Build.MODEL) && DuoTurns.canRelay(extra);
+    }
+
+    static int[] size(boolean inner) {
+        if (fit) return inner ? BOOK_2X : COVER_2X;
+        return inner ? INNER : OUTER;
+    }
+
+    static void addModes(java.util.List<String> cmd) {
+        if (fit) java.util.Collections.addAll(cmd, "--phone-display", mode(COVER_2X) + "@2",
+                "--panel2", mode(BOOK_2X));
+    }
+
+    private static String mode(int[] size) { return size[0] + "x" + size[1]; }
     private DuoDisplay() {}
 
     /** Whether the screen in use is the unfolded one (DuoTurns.unfoldedScreen). */
@@ -36,7 +54,7 @@ final class DuoDisplay {
 
     /** The panel iOS shows now: the inner one on the unfolded screen, the outer one on the folded. */
     static int[] shown(Context c) {
-        return onUnfoldedScreen(c) ? INNER : OUTER;
+        return size(onUnfoldedScreen(c));
     }
 
     /**
@@ -46,6 +64,7 @@ final class DuoDisplay {
      * from the unfolded one's shape).
      */
     static int pictureTurns(Context c, int screenTurns, boolean portraitLocked) {
+        if (fit) return portraitLocked ? 0 : screenTurns & 3;
         boolean unfolded = onUnfoldedScreen(c);
         float[] in = naturalInches(c);
         android.content.SharedPreferences prefs = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);

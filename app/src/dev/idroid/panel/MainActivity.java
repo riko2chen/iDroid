@@ -1343,7 +1343,18 @@ public class MainActivity extends Activity {
         if (link == null || Device.current(this) != Device.DUO) return;
         tellDuoHinge();
         link.retellQuarterTurns();
+        volumeHandler.removeCallbacks(settleDuo);
+        volumeHandler.postDelayed(settleDuo, 450);
     }
+
+    // Re-read the active mode after the display and configuration callbacks settle.
+    // Do not replay an earlier fold if the user has already opened the phone again.
+    private final Runnable settleDuo = () -> {
+        if (!started || link == null || panel == null) return;
+        panel.syncRotation();
+        tellDuoHinge();
+        link.retellQuarterTurns();
+    };
 
     private void tellDuoHinge() {
         if (link == null) return;
@@ -1918,6 +1929,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 29) unregisterThermalListener();
         lastDisplayRotationState = -1;
         if (orientationLock != null) orientationLock.stop();
+        volumeHandler.removeCallbacks(settleDuo);
         if (duoHinge != null) duoHinge.stop();
         if (camera != null) camera.pause();
         if (haptics != null) { haptics.close(); haptics = null; }

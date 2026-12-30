@@ -1629,10 +1629,24 @@ void load() {
   Value root;
   if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
   add_node(root, -1);
+  // The secondary display also publishes its canvas on the dispsec provider.
+  // Keep it in sync with GetDisplaySize when --panel2 changes the framebuffer.
+  if (g_panel2_width && g_panel2_height) {
+    for (auto& n : g_nodes) {
+      if (n.name != "dispsec") continue;
+      for (auto& [key, v] : n.props.dict) {
+        if (v.t != Value::kData || v.s.size() != sizeof(uint32_t)) continue;
+        if (key == "canvas-width") memcpy(v.s.data(), &g_panel2_width, sizeof(uint32_t));
+        if (key == "canvas-height") memcpy(v.s.data(), &g_panel2_height, sizeof(uint32_t));
+      }
+    }
+  }
   // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
   if (identity::display_scale() != 3) {
     for (auto& n : g_nodes) {
-      if (n.name != "chosen") continue;
+      // Duo also reports the scale per panel. Updating chosen alone leaves
+      // UIKit allocating 3x artwork on a 2x framebuffer.
+      if (n.name != "chosen" && !(panel_width(1) && (n.name == "display0" || n.name == "display1"))) continue;
       for (auto& [key, v] : n.props.dict)
         if (key == "display-scale" && v.t == Value::kData && v.s.size() == 4)
           v.s[0] = static_cast<char>(identity::display_scale());

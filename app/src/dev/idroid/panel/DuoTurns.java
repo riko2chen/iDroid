@@ -23,6 +23,10 @@ final class DuoTurns {
 
     private DuoTurns() {}
 
+    static boolean staleHinge(boolean inner, float angle) {
+        return !Float.isFinite(angle) || angle < 0 || (inner ? angle <= 5 : angle >= 175);
+    }
+
     // A custom framebuffer may not match the single Android GPU window.
     static boolean canRelay(java.util.List<String> args) {
         return !args.contains("--panel") && !args.contains("--panel2") && !args.contains("--phone-display");

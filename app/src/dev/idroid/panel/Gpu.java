@@ -252,7 +252,7 @@ final class Gpu {
                 } else if (drawn != null) {
                     Collections.addAll(cmd, "--mode", drawn.mode());
                 } else if (device == Device.DUO) {
-                    int[] size = innerRelay ? DuoDisplay.INNER : DuoDisplay.OUTER;
+                    int[] size = DuoDisplay.size(innerRelay);
                     Collections.addAll(cmd, "--mode", size[0] + "x" + size[1]);
                 } else if (device != Device.WATCH) {
                     int[] panel = panel(home);

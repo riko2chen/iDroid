@@ -65,7 +65,9 @@ final class DuoHinge implements SensorEventListener {
      */
     float told(boolean inner) {
         float d = degrees;
-        if (d < 0) return inner ? 180f : 0f;
+        // Display changes can precede a new sensor sample. A stale opposite endpoint
+        // would dim the new panel and teach us a bogus transition threshold.
+        if (DuoTurns.staleHinge(inner, d)) return inner ? 180f : 0f;
         int screen = DuoDisplay.onUnfoldedScreen(context) ? 1 : 0;
         if (lastScreen >= 0 && screen != lastScreen) {
             if (screen == 1) opensAt = Math.max(10f, Math.min(170f, d));

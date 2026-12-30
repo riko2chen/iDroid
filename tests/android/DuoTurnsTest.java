@@ -3,6 +3,13 @@ package dev.idroid.panel;
 
 public final class DuoTurnsTest {
     public static void main(String[] args) {
+        if (!DuoTurns.staleHinge(false, 175f) || !DuoTurns.staleHinge(true, 0f)
+                || !DuoTurns.staleHinge(true, Float.NaN) || !DuoTurns.staleHinge(false, -1f))
+            throw new AssertionError("stale hinge endpoint");
+        for (boolean inner : new boolean[]{true, false}) {
+            for (float d : new float[]{inner ? 175f : 0f, 20f, 85f, 150f})
+                if (DuoTurns.staleHinge(inner, d)) throw new AssertionError("valid angle " + d);
+        }
         // vivo V2436A reports two portrait modes, even when rotation never changes.
         float innerDpi = (413.925f + 411.712f) / 2, outerDpi = (457.981f + 456.203f) / 2;
         if (!DuoTurns.unfoldedScreen(2200, innerDpi, 520)

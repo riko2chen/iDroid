@@ -3284,6 +3284,47 @@ int main() {
     if (child == 0) _exit(iokit::has_dynamic_island() ? 0 : 1);
     int status = 0;
     expect("native island without override", child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
+    // A Duo's compositor reads its secondary canvas from dispsec, and both
+    // display nodes have scales independent of the one in chosen.
+    Val duo = rootVal;
+    for (auto& [key, children] : duo.dict) {
+      if (key != "children") continue;
+      children.arr.clear();
+      for (const char* name : {"display0", "display1", "dispsec"}) {
+        Val node = service;
+        for (auto& [field, value] : node.dict) {
+          if (field == "name") value = Val(name);
+          if (field == "id") value = Val(int(children.arr.size()) + 2);
+          if (field == "props" && !strcmp(name, "dispsec"))
+            value = Val::dictOf({{"canvas-width", Val::data(std::string(4, 0))},
+                                 {"canvas-height", Val::data(std::string(4, 0))}});
+        }
+        children.arr.push_back(node);
+      }
+    }
+    std::string dual("\xd3\0\0\0", 4);
+    encode(duo, true, dual);
+    if (!write_registry(dual)) return 2;
+    fflush(stdout);
+    child = fork();
+    if (child == 0) {
+      iokit::g_panel2_width = 1338;
+      iokit::g_panel2_height = 1508;
+      auto check = [](int index, const char* property, unsigned expected) {
+        std::string key, reply;
+        putCStr(key, property);
+        put32(key, 4);
+        expect(property, ask(2812, index, key, &reply), 0);
+        expect(property, reply.size() >= 8 && u32At(reply, 4) == expected, 1);
+      };
+      check(1, "display-scale", 2);
+      check(2, "display-scale", 2);
+      check(3, "canvas-width", 1338);
+      check(3, "canvas-height", 1508);
+      fflush(stdout);
+      _exit(failures ? 1 : 0);
+    }
+    expect("Duo panel overrides", child > 0 && waitpid(child, &status, 0) == child && status == 0, 1);
     if (!write_registry(registry)) return 2;
   }
   // A second panel (an iPhone Duo's): /product keeps the tree's shape, --dynamic-island or not.

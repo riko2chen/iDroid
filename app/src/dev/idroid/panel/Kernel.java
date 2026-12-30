@@ -261,6 +261,7 @@ final class Kernel {
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
         };
+        if (device == Device.DUO) DuoDisplay.configure(extra);
         java.util.List<String> gpu;
         if (safe) {
             guestPrep.run();
@@ -303,6 +304,7 @@ final class Kernel {
             return State.FAILED;
         }
         cmd.addAll(gpu);
+        if (device == Device.DUO) DuoDisplay.addModes(cmd);
         if (device == Device.PHONE) {
             // The picture drawn on the CPU is the lighter one (Gpu.start gave a host for the
             // wallpapers the same). Use the resolved scale, including Battery Saver and
