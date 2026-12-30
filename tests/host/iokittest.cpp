@@ -2855,6 +2855,11 @@ static void test_user_volume() {
 }
 
 int main() {
+  static_assert(iokit::inner_frame(1, 2007, 2853, 2007, 2853));
+  static_assert(!iokit::inner_frame(0, 2007, 2853, 2007, 2853));
+  static_assert(!iokit::inner_frame(1, 1398, 2034, 2007, 2853));
+  static_assert(!iokit::inner_frame(1, 2853, 2007, 2007, 2853));
+  static_assert(!iokit::inner_frame(1, 0, 0, 0, 0));
   test_swap();
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";

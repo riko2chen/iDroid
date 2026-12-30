@@ -195,7 +195,7 @@ final class Gpu {
      * host for the wallpapers alone is told of.
      */
     static List<String> start(Context c, File home, PhoneDisplay display, PhoneDisplay lighter, boolean enableCamera) {
-        return start(c, home, display, lighter, enableCamera, null);
+        return start(c, home, display, lighter, enableCamera, null, false);
     }
 
     /**
@@ -205,7 +205,7 @@ final class Gpu {
      * (wallpaper cache and camera provider) so guest preparation can overlap Vulkan startup.
      */
     static List<String> start(Context c, File home, PhoneDisplay display, PhoneDisplay lighter,
-            boolean enableCamera, Runnable beforeOptions) {
+            boolean enableCamera, Runnable beforeOptions, boolean innerRelay) {
         if (!supportsHost()) return Collections.emptyList();
         String libs = c.getApplicationInfo().nativeLibraryDir;
         File host = new File(libs, HOST);
@@ -252,16 +252,15 @@ final class Gpu {
                 } else if (drawn != null) {
                     Collections.addAll(cmd, "--mode", drawn.mode());
                 } else if (device == Device.DUO) {
-                    Collections.addAll(cmd, "--mode", DuoDisplay.OUTER[0] + "x" + DuoDisplay.OUTER[1]);
+                    int[] size = innerRelay ? DuoDisplay.INNER : DuoDisplay.OUTER;
+                    Collections.addAll(cmd, "--mode", size[0] + "x" + size[1]);
                 } else if (device != Device.WATCH) {
                     int[] panel = panel(home);
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
-                // The Duo's two panels differ in size, and the host's display has one window, of
-                // the first one's (--mode): its pictures come over the panel link instead, which
-                // shows the panel of the screen in use (kernel/iokit.cpp's present).
-                if (a.probe != Probe.SERVICES && device != Device.DUO)
+                // The host has a single window. Only full-size inner frames may use it.
+                if (a.probe != Probe.SERVICES && (device != Device.DUO || innerRelay))
                     Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 String socket = newSocket(false);
                 cmd.add(socket);
@@ -289,6 +288,7 @@ final class Gpu {
                     if (a.probe == Probe.SERVICES)
                         return serviceOptions(home, socket, true, device == Device.PHONE && enableCamera);
                     List<String> o = options(c, home, socket, device, a, enableCamera);
+                    if (innerRelay && probe != Probe.APPS) o.add("--duo-inner-relay");
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }

@@ -14,7 +14,7 @@ import android.view.Display;
  * Each keeps the Duo's own size: SpringBoard knows the Duo's screens by their sizes in points
  * (SpringBoardHome's screen type, from the main screen's), and lays out its Home Screen, Dock
  * and status bar for them; a panel of the Android screen's shape is another screen to it, laid
- * out for no device at all. The Android screens' shapes are within a percent of the panels'.
+ * out for no device at all. PanelView fits the picture to the host without stretching it.
  */
 final class DuoDisplay {
     static final int[] OUTER = {1398, 2034}, INNER = {2007, 2853};

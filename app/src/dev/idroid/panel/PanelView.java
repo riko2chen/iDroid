@@ -1685,6 +1685,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             if (link != null) link.releaseFrameBuffer();
             hadFrame = frame != null;
             frame = null;
+            // Do not let a delayed cover frame replace the newly visible inner layer.
+            otherFrame = null;
+            otherPanelSince = 0;
         }
         if (hadFrame) draw();
         // A Mac's or a TV's first frame says that its system is up (up()), and may come once

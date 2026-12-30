@@ -3,6 +3,19 @@ package dev.idroid.panel;
 
 public final class DuoTurnsTest {
     public static void main(String[] args) {
+        // vivo V2436A reports two portrait modes, even when rotation never changes.
+        float innerDpi = (413.925f + 411.712f) / 2, outerDpi = (457.981f + 456.203f) / 2;
+        if (!DuoTurns.unfoldedScreen(2200, innerDpi, 520)
+                || DuoTurns.unfoldedScreen(1172, outerDpi, 520)) throw new AssertionError("vivo modes");
+        for (float cover : new float[]{0, 2748 / outerDpi}) {
+            int book = DuoTurns.bookTurns(2200 / innerDpi, 2480 / innerDpi, cover);
+            if (book != 0 || DuoTurns.pictureTurns(0, true, book) != 3
+                    || DuoTurns.pictureTurns(0, false, book) != 0) throw new AssertionError("vivo book");
+        }
+        if (!DuoTurns.canRelay(java.util.Collections.emptyList())) throw new AssertionError("stock panels");
+        for (String arg : new String[]{"--panel", "--panel2", "--phone-display"})
+            if (DuoTurns.canRelay(java.util.Arrays.asList(arg, "800x600"))) throw new AssertionError(arg);
+
         // Unfolded and folded screens: shorter side in pixels, pixels an inch (the panel's own,
         // as Android reports xdpi), the device's own density.
         if (!DuoTurns.unfoldedScreen(1672, 381.9f, 440)) throw new AssertionError("Xiaomi 18 Fold, unfolded");

@@ -77,6 +77,7 @@ bool g_dynamic_island = false;
 
 uint32_t g_panel2_width = 0;
 uint32_t g_panel2_height = 0;
+bool g_duo_inner_relay = false;
 
 namespace {
 // The built-in displays: disp0's framebuffer, the main display, and an iPhone Duo's second
@@ -3074,7 +3075,17 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
   const bool valid = surface_id && (!changed || prepare_picture(swap_id, surface_id, &picture));
   const uint64_t period_ns = hostlink::g_refresh_hz > 0 ? 1000000000ull / hostlink::g_refresh_hz : 0;
   Result result = Result::Separate;
-  if (swap && valid && combine && swap->waits.size() == 1 && swap->signals.size() == 1) {
+  // Both combined and separate presents must agree. Keep the producer wait
+  // and the front hold even for pictures that go only to the panel link.
+  bool relay = swap != nullptr;
+  if (relay && valid && g_duo_inner_relay) {
+    if (!changed) {
+      std::lock_guard<std::mutex> hold(g_front.lock);
+      picture = g_front.picture;
+    }
+    relay = inner_frame(swap->display, picture.width, picture.height, panel_width(1), panel_height(1));
+  }
+  if (relay && valid && combine && swap->waits.size() == 1 && swap->signals.size() == 1) {
     const auto& w = swap->waits.front();
     const auto& s = swap->signals.front();
     result = gpu::swap_surface(surface_id, swap->queued_ns, period_ns, w.name, w.value, kSwapWaitMs, s.name, s.value,
@@ -3131,11 +3142,11 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
   if (notify_missed) hostlink::changed();
   bool copied = result == Result::Copied || result == Result::Released;
   bool on_host = copied || result == Result::Held;
-  if (swap && (result == Result::Separate || result == Result::WaitFailed))
+  if (relay && (result == Result::Separate || result == Result::WaitFailed))
     on_host = gpu::present_surface(surface_id, &copied, swap->queued_ns, period_ns, swap_id, not_before_ns);
   // A picture the panel link carries (one the CPU made: the host holds no texture of it) is
   // shown only where the host's display lets go of the GPU picture it showed before.
-  if (!swap && g_front_on_host.load()) gpu::present_surface(0);
+  if ((!swap || (g_duo_inner_relay && !on_host)) && g_front_on_host.load()) gpu::present_surface(0);
   g_front_on_host.store(on_host);
   if (!on_host) hostlink::changed();
   // The host's screen tells of its swaps itself (carry_frame_info); of any other nothing does,

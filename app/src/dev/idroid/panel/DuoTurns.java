@@ -23,6 +23,11 @@ final class DuoTurns {
 
     private DuoTurns() {}
 
+    // A custom framebuffer may not match the single Android GPU window.
+    static boolean canRelay(java.util.List<String> args) {
+        return !args.contains("--panel") && !args.contains("--panel2") && !args.contains("--phone-display");
+    }
+
     /**
      * Whether a screen is a foldable's unfolded one, to show the inner panel: its shorter side
      * (`shorterPixels`) nearer to the inner panel's width than to the outer's. In inches, at its

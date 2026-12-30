@@ -270,7 +270,9 @@ final class Kernel {
             prepThread.start();
             Runnable awaitPrep = () -> BootWait.joinUninterruptibly(prepThread);
             try {
-                gpu = Gpu.start(c, home, display, lighter, camera, awaitPrep);
+                boolean innerRelay = device == Device.DUO && DisplayLink.LOADED
+                        && !new File(home, "no-inner-relay").exists() && DuoTurns.canRelay(extra);
+                gpu = Gpu.start(c, home, display, lighter, camera, awaitPrep, innerRelay);
             } finally {
                 awaitPrep.run();
             }

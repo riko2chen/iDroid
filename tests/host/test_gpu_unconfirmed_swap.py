@@ -24,6 +24,7 @@ def function(source, signature):
 
 def kernel_program(iokit):
     return (KERNEL_SETUP + function(GPU, 'gpulink::SwapResult swap_surface(') + KERNEL_END
+            + function((ROOT / 'kernel/iokit.h').read_text(), 'constexpr bool inner_frame(')
             + function(iokit, 'bool front_lock(hostlink::Picture* out)')
             + function(iokit, 'void front_unlock()')
             + function(iokit, 'bool present(uint32_t swap_id, uint32_t surface_id,')
@@ -53,7 +54,7 @@ static unsigned waits=0,hides=0,view_posts=0,scans=0,scanouts=0;
 static bool wait_ok=true,hide_ok=true;
 static std::function<void()> recovery_probe;
 namespace hostlink {
-struct Picture { unsigned surface=0; };
+struct Picture { unsigned surface=0,width=2007,height=2853; };
 int g_refresh_hz=120;
 void changed(){++scans;}
 template<class A,class B> void set_scanout(A,B){++scanouts;}
@@ -82,7 +83,10 @@ bool present_surface(uint32_t surface,bool* copied=nullptr,uint64_t=0,uint64_t=0
 KERNEL_END = r"""
 }
 struct SwapEvent{uint64_t name,value;};
-struct Swap { uint64_t queued_ns=0; std::vector<SwapEvent> waits{{1,2}},signals{{3,4}}; };
+bool g_duo_inner_relay=false;
+unsigned panel_width(int i){assert(i==1);return 2007;}
+unsigned panel_height(int i){assert(i==1);return 2853;}
+struct Swap { int display=0; uint64_t queued_ns=0; std::vector<SwapEvent> waits{{1,2}},signals{{3,4}}; };
 struct Front{ std::mutex lock; unsigned id=0; hostlink::Picture picture; bool retired=false,missed_scan=false; }g_front;
 std::atomic<bool> g_front_on_host{false};
 thread_local uint32_t t_front_read=0;
@@ -136,6 +140,34 @@ int main(){
  assert(gpu::swap_surface(7,0,0,1,2,100,3,4,17,123456)==Result::Separate);
  assert(waits==0 && hides==0);
  assert(cases==36);
+
+ // Direct inner scanout keeps both producer synchronization and ownership.
+ // Exercise a reused front as well as a new surface, then fold and change size.
+ g_duo_inner_relay=true;
+ answer_status=0;answer_value=static_cast<uint64_t>(Result::Copied);
+ wait_ok=hide_ok=true;
+ Swap inner;inner.display=1;
+ for(unsigned id:{9u,9u}){
+  waits=hides=view_posts=scans=0;
+  assert(present(17,id,&inner,true,123456));
+  assert(g_front_on_host && g_front.id==id && iosurface::holds[id]==1);
+  assert(!waits && !view_posts && !scans && !hides);
+ }
+ for(bool mismatch:{false,true}){
+  Swap fallback;fallback.display=mismatch?1:0;
+  if(mismatch)g_front.picture.width=1398;
+  g_front_on_host=true;
+  waits=hides=view_posts=scans=0;
+  assert(!present(17,9,&fallback,true,123456));
+  assert(!g_front_on_host && waits==1 && hides==1 && view_posts==0 && scans==1);
+  assert(iosurface::holds[9]==1 && fallback.signals.size()==1);
+ }
+ // When a separate GPU present is refused the link must publish the frame.
+ g_front_on_host=true;
+ waits=hides=view_posts=scans=0;
+ assert(!present(17,10,&inner,false,123456));
+ assert(waits==1 && hides==1 && view_posts==1 && scans==1 && !g_front_on_host);
+ assert(iosurface::holds[9]==0 && iosurface::holds[10]==1);
 }
 """
 HOST_SETUP = r"""
