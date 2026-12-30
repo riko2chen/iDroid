@@ -78,6 +78,7 @@ bool g_dynamic_island = false;
 uint32_t g_panel2_width = 0;
 uint32_t g_panel2_height = 0;
 bool g_duo_inner_relay = false;
+bool g_duo_cover_relay = false;
 
 namespace {
 // The built-in displays: disp0's framebuffer, the main display, and an iPhone Duo's second
@@ -3097,7 +3098,9 @@ bool present(uint32_t swap_id, uint32_t surface_id, Swap* swap = nullptr, bool c
       std::lock_guard<std::mutex> hold(g_front.lock);
       picture = g_front.picture;
     }
-    relay = inner_frame(swap->display, picture.width, picture.height, panel_width(1), panel_height(1));
+    relay = inner_frame(swap->display, picture.width, picture.height, panel_width(1), panel_height(1)) ||
+            (g_duo_cover_relay && swap->display == 0 && picture.width && picture.height &&
+             picture.width == panel_width(0) && picture.height == panel_height(0));
   }
   if (relay && valid && combine && swap->waits.size() == 1 && swap->signals.size() == 1) {
     const auto& w = swap->waits.front();

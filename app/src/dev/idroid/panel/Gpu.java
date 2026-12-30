@@ -259,7 +259,7 @@ final class Gpu {
                     if (panel != null)
                         Collections.addAll(cmd, "--mode", panel[0] + "x" + panel[1]);
                 }
-                // The host has a single window. Only full-size inner frames may use it.
+                // Duo shares the inner window where the app knows both panel geometries.
                 if (a.probe != Probe.SERVICES && (device != Device.DUO || innerRelay))
                     Collections.addAll(cmd, "--display", libs + "/libidroidrelay.so");
                 String socket = newSocket(false);
@@ -288,7 +288,11 @@ final class Gpu {
                     if (a.probe == Probe.SERVICES)
                         return serviceOptions(home, socket, true, device == Device.PHONE && enableCamera);
                     List<String> o = options(c, home, socket, device, a, enableCamera);
-                    if (innerRelay && probe != Probe.APPS) o.add("--duo-inner-relay");
+                    if (innerRelay && probe != Probe.APPS) {
+                        o.add("--duo-inner-relay");
+                        if (DuoDisplay.fitted() && !new File(home, "no-cover-relay").exists())
+                            o.add("--duo-cover-relay");
+                    }
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }

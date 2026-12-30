@@ -960,6 +960,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                 hostSize = 0;
             }
         }
+        // Both Duo panels share the GPU drawable. It carries the active
+        // screen's image resampled to the fixed window, not its layout size.
+        int[] panel = duo ? DuoDisplay.shown(getContext()) : null;
+        if (duo && DuoDisplay.fitted()) {
+            panelWidth = panel[0];
+            panelHeight = panel[1];
+            aspect = (float) panelWidth / panelHeight;
+        }
         boolean rotated = (q & 1) != 0;
         int frameWidth = rotated ? panelHeight : panelWidth;
         int frameHeight = rotated ? panelWidth : panelHeight;
@@ -991,7 +999,6 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         float left = (width - w) / 2, top = (height - h) / 2;
         int l, t, r, b;
         PanelLink target;
-        int[] panel = duo ? DuoDisplay.shown(getContext()) : null;
         synchronized (lock) {
             if (zoom > 1f) {
                 // Larger, about the point the fingers left in the middle; never further than

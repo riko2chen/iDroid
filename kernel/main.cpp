@@ -66,7 +66,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--panel2 WxH] [--duo-inner-relay] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--panel2 WxH] [--duo-inner-relay] [--duo-cover-relay] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
           "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
@@ -192,6 +192,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--bluetooth-socket") && i + 1 < argc) bluetooth::socket_path = argv[++i];
     else if (!strcmp(argv[i], "--carplay")) g_carplay = true;
     else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
+    else if (!strcmp(argv[i], "--duo-cover-relay")) iokit::g_duo_cover_relay = true;
     else if (!strcmp(argv[i], "--duo-inner-relay")) iokit::g_duo_inner_relay = true;
     else if (!strcmp(argv[i], "--panel2") && i + 1 < argc) {
       unsigned pw = 0, ph = 0;
@@ -310,6 +311,14 @@ int main(int argc, char** argv) {
   }
   if (iokit::g_duo_inner_relay && identity::get().panel2_width && iokit::g_panel_width &&
       uint64_t(iokit::g_panel_width) * iokit::g_panel_height <= 1600000) {
+    // On the dual relay the Duo Home Screen submitted 45 swaps/s at
+    // a 90 Hz beat and 60 at 120. Give Core Animation more scheduling
+    // opportunities without changing the panel period, fences or timestamps.
+    // At 200 the cover delivered 85 frames/s. 240 built up a queue.
+    if (iokit::g_duo_cover_relay && hostlink::g_refresh_hz == 120) {
+      proc::g_panel_env = "CA_HEARTBEAT_RATE=200";
+      logf("Duo: dual GPU relay, Core Animation heartbeat 200");
+    }
     hostlink::g_scan_limit = 120;
     logf("Duo: refresh %d Hz, cover scan limit %d Hz", hostlink::g_refresh_hz, hostlink::g_scan_limit);
   }

@@ -426,11 +426,24 @@ then reports frames delivered to the app divided by elapsed sample time.
 Where SurfaceFlinger reports presentation timestamps, the script also prints
 the rate and median and 95th-percentile frame gaps from the end of the run (up
 to 127 gaps). These are the frames Android presented on the panel layer.
-For Duo use `gpu/perf/app-drag.sh duo-inner` on the open screen and
-`gpu/perf/app-drag.sh duo-cover` on the closed one with inner relay enabled.
-Duo samples the rolling history after each swipe and de-duplicates the
-overlap. The elapsed time includes the pauses between swipes. On the cover
-only the SurfaceView canvas presents, so the hidden GPU layer is excluded.
+For Duo use `gpu/perf/app-drag.sh duo-inner` on the open screen. On the
+closed one use `duo-cover-gpu` with the dual relay, or `duo-cover` for the
+SurfaceView canvas fallback. Confirm the GPU host reports deliveries on
+the selected screen before using the GPU measurements. Duo samples the
+rolling history during each swipe and de-duplicates the overlap. The
+elapsed time includes the pauses between swipes.
+
+On the V2436A the Duo preset uses one fixed GPU drawable for both displays.
+The app places it by the active panel aspect. Only matching IOSurfaces
+on the selected display go through the relay. Create `files/duo/no-cover-relay`
+and restart the guest to use the cover canvas and the stock beat again.
+The 120 Hz preset with both relays uses a Core Animation heartbeat of 200
+to counter the observed half-rate drag cadence. This changes scheduling
+opportunities, not the Android refresh rate or the number of new frames.
+For an A/B test with the same relay, supply `--system-env` followed by
+`CA_HEARTBEAT_RATE=120` on the next line of `files/duo/ikernel.args`.
+Check `dumpsys thermalservice` at both ends. The battery temperature alone
+can miss chassis throttling during repeated boots.
 The compositor's render passes per posted command buffer, GPU time per
 completed buffer, and mean swap wait and copy times come from separate log
 intervals that can overlap the start and end of the run.

@@ -25,6 +25,8 @@ final class DuoDisplay {
         fit = "V2436A".equals(android.os.Build.MODEL) && DuoTurns.canRelay(extra);
     }
 
+    static boolean fitted() { return fit; }
+
     static int[] size(boolean inner) {
         if (fit) return inner ? BOOK_2X : COVER_2X;
         return inner ? INNER : OUTER;

@@ -83,9 +83,9 @@ bool present_surface(uint32_t surface,bool* copied=nullptr,uint64_t=0,uint64_t=0
 KERNEL_END = r"""
 }
 struct SwapEvent{uint64_t name,value;};
-bool g_duo_inner_relay=false;
-unsigned panel_width(int i){assert(i==1);return 2007;}
-unsigned panel_height(int i){assert(i==1);return 2853;}
+bool g_duo_inner_relay=false, g_duo_cover_relay=false;
+unsigned panel_width(int i){return i ? 2007 : 1398;}
+unsigned panel_height(int i){return i ? 2853 : 2034;}
 struct Swap { int display=0; uint64_t queued_ns=0; std::vector<SwapEvent> waits{{1,2}},signals{{3,4}}; };
 struct Front{ std::mutex lock; unsigned id=0; hostlink::Picture picture; bool retired=false,missed_scan=false; }g_front;
 std::atomic<bool> g_front_on_host{false};
@@ -162,6 +162,18 @@ int main(){
   assert(!g_front_on_host && waits==1 && hides==1 && view_posts==0 && scans==1);
   assert(iosurface::holds[9]==1 && fallback.signals.size()==1);
  }
+ // Only opt in to the exact cover geometry. A stale inner-sized image
+ // must not be published on the new panel during a fold.
+ g_duo_cover_relay=true;
+ Swap cover;
+ waits=hides=view_posts=scans=0;
+ assert(!present(17,9,&cover,true,123456));
+ assert(!g_front_on_host && waits==1 && scans==1);
+ g_front.picture.width=1398;g_front.picture.height=2034;
+ waits=hides=view_posts=scans=0;
+ assert(present(17,9,&cover,true,123456));
+ assert(g_front_on_host && !waits && !view_posts && !scans && !hides);
+ assert(iosurface::holds[9]==1);
  // When a separate GPU present is refused the link must publish the frame.
  g_front_on_host=true;
  waits=hides=view_posts=scans=0;

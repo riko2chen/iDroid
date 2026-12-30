@@ -18,6 +18,7 @@ class AppDragTest(unittest.TestCase):
                 "adb": 'shift 2; exec "$@"',
                 "wm": 'echo "Physical size: 1080x1920"',
                 "input": "touch dragged",
+                "sleep": "exit 0",
                 "dumpsys": """
 case "$1 $2" in
     "window ") echo 'mCurrentFocus=dev.idroid.panel/.MainActivity';;
@@ -93,6 +94,12 @@ fi""",
                               mode="duo-cover")
         self.assertIn("SurfaceFlinger last 2 gaps: 100.0 FPS", output)
         self.assertNotIn("delivered to the app", output)
+
+    def test_cover_gpu_uses_deliveries_and_deduplicates(self):
+        output = self.measure("1 10000000 9\n1 20000000 19\n1 30000000 29\n",
+                              mode="duo-cover-gpu")
+        self.assertIn("SurfaceFlinger last 2 gaps: 100.0 FPS", output)
+        self.assertIn("55.0 FPS delivered to the app", output)
 
     def test_missing_layer(self):
         self.assertNotIn("SurfaceFlinger", self.measure("", layer=""))

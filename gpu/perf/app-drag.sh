@@ -4,8 +4,8 @@
 # the app, excluding the first log interval which includes time before touch.
 set -euo pipefail
 case ${1:-home} in
-    home|widgets|duo-inner|duo-cover) ;;
-    *) echo "usage: $0 [home|widgets|duo-inner|duo-cover]" >&2; exit 2 ;;
+    home|widgets|duo-inner|duo-cover-gpu|duo-cover) ;;
+    *) echo "usage: $0 [home|widgets|duo-inner|duo-cover-gpu|duo-cover]" >&2; exit 2 ;;
 esac
 adb shell -T sh -s "${1:-home}" <<'ANDROID' | awk '
 $1 == "cover" { cover = 1; next }
@@ -90,7 +90,20 @@ log() { run-as dev.idroid.panel "$@" "$file"; }
 drag() {
     dumpsys window | grep mCurrentFocus | grep -qE 'dev[.]idroid[.]panel/(dev[.]idroid[.]panel)?[.]MainActivity' ||
         { echo "iDroid lost focus" >&2; exit 1; }
-    input swipe "$1" "$y" "$2" "$y" 850
+    if [ "$sample_duo" = 0 ]; then
+        input swipe "$1" "$y" "$2" "$y" 850
+        return
+    fi
+    # Some panels keep only 64 refreshes (533 ms at 120 Hz). Sample
+    # during the swipe so a fast producer cannot roll out of history.
+    input swipe "$1" "$y" "$2" "$y" 850 &
+    pid=$!
+    for sample in 1 2; do
+        sleep 0.33
+        latency present
+    done
+    wait "$pid"
+    latency present
 }
 left=$((w * 18 / 100))
 right=$((w - left))
@@ -112,12 +125,12 @@ latency() {
     dumpsys SurfaceFlinger --latency "$layer" | awk -v tag="$1" 'NF == 3 {print tag, $1, $2, $3}'
 }
 if [ -n "$layer" ]; then latency before; fi
+sample_duo=0
+if [ -n "$layer" ] && [ "${1#duo-}" != "$1" ]; then sample_duo=1; fi
 start=$(log stat -c %s)
 for i in 1 2 3 4 5 6; do
     drag "$right" "$left"
-    if [ -n "$layer" ] && [ "${1#duo-}" != "$1" ]; then latency present; fi
     drag "$left" "$right"
-    if [ -n "$layer" ] && [ "${1#duo-}" != "$1" ]; then latency present; fi
 done
 if [ "$1" != duo-cover ]; then log tail -c +$((start + 1)); fi
 if [ -n "$layer" ]; then latency present; fi

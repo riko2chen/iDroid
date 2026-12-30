@@ -27,7 +27,9 @@ extern uint32_t g_panel2_width;
 extern uint32_t g_panel2_height;
 extern bool g_duo_inner_relay;
 
-// The host has one fixed-size window. Never stretch the other panel onto it.
+// A dual relay uses the same drawable for both panels. Only the app that
+// lays it out by the selected panel can opt in to the second aspect ratio.
+extern bool g_duo_cover_relay;
 constexpr bool inner_frame(int display, uint32_t w, uint32_t h, uint32_t inner_w, uint32_t inner_h) {
   return display == 1 && w && h && w == inner_w && h == inner_h;
 }
