@@ -20,17 +20,28 @@ public class PanelFrames {
  final Object lock=new Object(), drawLock=new Object();
  final CountDownLatch observed=new CountDownLatch(1);
  volatile boolean gpu, painting;
+ int layerEpoch; boolean showDuringCopy;
  final AtomicInteger copies=new AtomicInteger();
  Bitmap frame=new Bitmap(); long linkFrames; int externalWidth,externalHeight;
  Object externalHolder;
  static class Bitmap {
   static PanelFrames owner;
-  static Bitmap createBitmap(int w,int h,Config c){throw new AssertionError("unexpected allocation");}
+  static Bitmap createBitmap(int w,int h,Config c){
+   if(Thread.holdsLock(owner.lock))throw new AssertionError("allocation holds the input lock");
+   if(owner.frame!=null)throw new AssertionError("unexpected allocation");
+   return new Bitmap();
+  }
   enum Config { ARGB_8888 }
   int getWidth(){return 1;} int getHeight(){return 1;}
   void copyPixelsFromBuffer(ByteBuffer p){
    if(owner.painting) throw new AssertionError("frame mutated before canvas post");
+   if(Thread.holdsLock(owner.lock))throw new AssertionError("pixel copy holds the input lock");
+   if(!Thread.holdsLock(owner.drawLock))throw new AssertionError("pixel copy races a draw");
    owner.copies.incrementAndGet();
+   if(owner.showDuringCopy){
+    owner.gpu=true;
+    owner.onLayerShown();
+   }
   }
  }
  static class DisplayLink {
@@ -44,12 +55,20 @@ public class PanelFrames {
  void layoutScreen(int w,int h){}
  void draw(){synchronized(drawLock) {}}
  boolean keptAside(int w,int h,ByteBuffer p){return false;}  // PanelView's: an iPhone Duo's other panel
+ void onLayerShown(){synchronized(lock){++layerEpoch;frame=null;}}
  __METHODS__
  static void waitFor(CountDownLatch l) {
   try {if(!l.await(2,TimeUnit.SECONDS)) throw new AssertionError("fixture deadline");}
   catch(InterruptedException e){throw new AssertionError(e);}
  }
  public static void main(String[] args) throws Exception {
+  for(boolean first:new boolean[]{true,false}){
+   PanelFrames p=new PanelFrames(); Bitmap.owner=p;
+   if(first)p.frame=null;
+   p.showDuringCopy=true;
+   if(p.onFrame(1,1,ByteBuffer.allocate(4)) || p.frame!=null || p.linkFrames!=1)
+    throw new AssertionError("restored fallback after layer took over during copy");
+  }
   for(boolean takeover:new boolean[]{false,true}) {
    PanelFrames p=new PanelFrames();Bitmap.owner=p; CountDownLatch entered=new CountDownLatch(1), release=new CountDownLatch(1), touched=new CountDownLatch(1);
    AtomicReference<Throwable> error=new AtomicReference<>();
