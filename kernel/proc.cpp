@@ -81,7 +81,9 @@ const char* g_e_core_programs = nullptr;
 bool g_sileo_enabled = false;
 bool g_tweaks_enabled = false;
 bool g_duo_settings_high_refresh = false;
-bool g_settings_process = false;
+bool g_duo_home_high_refresh = false;
+RefreshBundle g_refresh_bundle = RefreshBundle::None;
+static constexpr char kSpringBoard[] = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
 static constexpr char kSettings[] = "/Applications/Preferences.app/Preferences";
 const char* g_panel_env = nullptr;
 namespace {
@@ -614,7 +616,11 @@ void exec_affinity(const char* path) {
   if (active && !sched_setaffinity(0, sizeof original, &original)) active = nullptr;
 }
 
-// The strings added to a program's environment, into `out` (room for 20): the --system-env
+// SpringBoard can receive the panel beat, library, dual-panel and Home
+// flags and camera-hole geometry in addition to all caller-supplied entries.
+static constexpr size_t kGuestEnvCapacity = std::size(g_guest_env) + 5;
+
+// The strings added to a program's environment, into `out`: the --system-env
 // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
 // a changed environment), and the panel's, which every program gets. Returns how many.
 int guest_env(const char* gpath, const char** out) {
@@ -640,13 +646,14 @@ int guest_env(const char* gpath, const char** out) {
   // stock choice where there is one, and is told where the panel has its camera hole. Respect
   // developer overrides.
   if (identity::phone() &&
-      !strcmp(gpath, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) {
+      !strcmp(gpath, kSpringBoard)) {
     for (int i = 0; i < n; ++i)
       if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
     char host[path::kMax];
     if (path::resolve("/usr/libexec/idroid-status-bar.dylib", true, host) == 0 && access(host, R_OK) == 0) {
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-status-bar.dylib";
       if (identity::get().panel2_width) out[n++] = "IDROID_DUAL_PANEL=1";
+      if (g_duo_home_high_refresh) out[n++] = "IDROID_DUO_HOME_REFRESH=1";
       static const char* hole = getenv("IDROID_CAMERA_HOLE");
       static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
       if (hole) out[n++] = variable.c_str();
@@ -1558,7 +1565,9 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
     // The host thread name shows the guest program in ps/top (15 characters).
     const char* base = strrchr(resolved, '/');
     prctl(PR_SET_NAME, base ? base + 1 : resolved, 0, 0, 0);
-    g_settings_process = g_duo_settings_high_refresh && !strcmp(resolved, kSettings);
+    g_refresh_bundle = RefreshBundle::None;
+    if (g_duo_settings_high_refresh && !strcmp(resolved, kSettings)) g_refresh_bundle = RefreshBundle::Settings;
+    if (g_duo_home_high_refresh && !strcmp(resolved, kSpringBoard)) g_refresh_bundle = RefreshBundle::Home;
     log_program(base ? base + 1 : resolved);
     ipc::set_task_comm(ipc::current_task(), base ? base + 1 : resolved);
   }
@@ -3067,7 +3076,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
   StringList argv;
   if (int e = copy_in_strings(a[3], &argv.data)) return trap::Sys::fail(e);
   const char* spawn_path = canonical;
-  const char* added[20];
+  const char* added[kGuestEnvCapacity];
   const int nadded = guest_env(spawn_path, added);
   StringList envp;
   if (int e = copy_in_strings(a[4], &envp.data, added, nadded)) return trap::Sys::fail(e);
@@ -3528,7 +3537,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
   if (int e = validate_exec_image(canonical)) return trap::Sys::fail(e);
   StringList argv;
   if (int e = copy_in_strings(a[1], &argv.data)) return trap::Sys::fail(e);
-  const char* added[20];
+  const char* added[kGuestEnvCapacity];
   const int nadded = guest_env(canonical, added);
   StringList envp;
   if (int e = copy_in_strings(a[2], &envp.data, added, nadded)) return trap::Sys::fail(e);
@@ -3540,7 +3549,7 @@ trap::Sys execve(trap::Ctx& c, const uint64_t* a) {
 void exec_replace(const char* gpath_in, const char* const* argv) {
   char hpath[path::kMax], canonical[path::kMax];
   if (path::resolve(gpath_in, true, hpath, canonical) != 0) snprintf(canonical, sizeof canonical, "%s", gpath_in);
-  const char* env[22];
+  const char* env[kGuestEnvCapacity + 2];
   int n = 0;
   env[n++] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
   n += guest_env(canonical, env + n);

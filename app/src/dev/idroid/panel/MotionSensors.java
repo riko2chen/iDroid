@@ -641,6 +641,15 @@ final class MotionSensors implements SensorEventListener {
     }
 
     private void pulseOrientation() {
+        // The fitted inner canvas is portrait but the sensor reports a quarter
+        // turn. A synthetic upright event makes Home briefly build a rotated
+        // phone grid across the two visible pages. Re-send the actual pose.
+        if (DuoDisplay.fitted() && Device.current(context) == Device.DUO
+                && DuoDisplay.onUnfoldedScreen(context)) {
+            handler.removeCallbacks(pulseFollowup);
+            completeOrientationPulse();
+            return;
+        }
         // Mark the temporary portrait transition pulse synthetic (y=1) so the kernel keeps
         // the real host orientation in copyEvent() throughout the 200 ms interval.
         handler.removeCallbacks(pulseFollowup);

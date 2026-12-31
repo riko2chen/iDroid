@@ -28,6 +28,8 @@ static void (*originalModifySettings)(id, SEL, id, id, id);
 static UIStatusBarStyle (*originalCurrentStatusBarStyle)(id, SEL);
 static UIStatusBarStyle (*originalDefaultStatusBarStyle)(id, SEL);
 static id (*originalStatusBarRequest)(id, SEL, UIStatusBarStyle);
+static UIStatusBarStyle (*originalProviderStatusBarStyle)(id, SEL);
+static UIStatusBarStyle (*originalProviderStatusBarPartStyle)(id, SEL, id);
 
 static Method typed(Class owner, const char *name, const char *encoding) {
   if (!owner) return NULL;
@@ -74,12 +76,8 @@ static UIUserInterfaceStyle userInterfaceStyle(id traits) {
   return ((UIUserInterfaceStyle (*)(id, SEL))objc_msgSend)(traits, sel_registerName(name));
 }
 
-static UIStatusBarStyle settingsStatusBarStyle(id scene, UIStatusBarStyle style) {
-  if (!isSettings(scene)) return style;
-
-  // With the strip filled, the status bar uses the Settings surface as its
-  // background. A fold can request this style before the new host is ready.
-  id traits = objectProperty(objectProperty(scene, "_windowScene"), "traitCollection");
+static UIStatusBarStyle contrastingStatusBarStyle(id windowScene, UIStatusBarStyle style) {
+  id traits = objectProperty(windowScene, "traitCollection");
   UIUserInterfaceStyle appearance = userInterfaceStyle(traits);
   if (appearance == UIUserInterfaceStyleUnspecified) {
     Class traitCollection = objc_lookUpClass("UITraitCollection");
@@ -87,6 +85,26 @@ static UIStatusBarStyle settingsStatusBarStyle(id scene, UIStatusBarStyle style)
   }
   if (appearance == UIUserInterfaceStyleLight) return UIStatusBarStyleDarkContent;
   if (appearance == UIUserInterfaceStyleDark) return UIStatusBarStyleLightContent;
+  return style;
+}
+
+static UIStatusBarStyle settingsStatusBarStyle(id scene, UIStatusBarStyle style) {
+  // With the strip filled, the status bar uses the Settings surface as its
+  // background. A fold can request this style before the new host is ready.
+  if (!isSettings(scene)) return style;
+  return contrastingStatusBarStyle(objectProperty(scene, "_windowScene"), style);
+}
+
+static UIStatusBarStyle settingsProviderStatusBarStyle(id provider, UIStatusBarStyle style) {
+  // The cover's status bar can query the provider directly while presenting
+  // Settings, bypassing the style request produced by its scene handle.
+  id identifier = objectProperty(provider, "statusBarSceneIdentifier");
+  if (![identifier isKindOfClass:NSString.class]) return style;
+  if ([identifier isEqualToString:@"com.apple.Preferences"] ||
+      [identifier hasPrefix:@"com.apple.Preferences-"] ||
+      [identifier hasPrefix:@"sceneID:com.apple.Preferences-"]) {
+    return contrastingStatusBarStyle(objectProperty(provider, "windowScene"), style);
+  }
   return style;
 }
 
@@ -100,6 +118,14 @@ static UIStatusBarStyle defaultStatusBarStyle(id self, SEL cmd) {
 
 static id statusBarRequest(id self, SEL cmd, UIStatusBarStyle style) {
   return originalStatusBarRequest(self, cmd, settingsStatusBarStyle(self, style));
+}
+
+static UIStatusBarStyle providerStatusBarStyle(id self, SEL cmd) {
+  return settingsProviderStatusBarStyle(self, originalProviderStatusBarStyle(self, cmd));
+}
+
+static UIStatusBarStyle providerStatusBarPartStyle(id self, SEL cmd, id identifier) {
+  return settingsProviderStatusBarStyle(self, originalProviderStatusBarPartStyle(self, cmd, identifier));
 }
 
 static id displayConfiguration(id self, SEL cmd, id base, DisplaySize size, NSUInteger hinge,
@@ -185,4 +211,12 @@ __attribute__((constructor)) static void installDuoLayout(void) {
   }
   Method request = typed(deviceScene, "statusBarEffectiveStyleRequestWithStyle:", "@24@0:8q16");
   if (request) originalStatusBarRequest = (void *)method_setImplementation(request, (IMP)statusBarRequest);
+
+  Class provider = objc_lookUpClass("SBDeviceApplicationSceneStatusBarStateProvider_Base");
+  Method providerStyle = typed(provider, "statusBarStyle", "q16@0:8");
+  Method providerPartStyle = typed(provider, "statusBarStyleForPartWithIdentifier:", "q24@0:8@16");
+  if (providerStyle && providerPartStyle && typed(provider, "statusBarSceneIdentifier", "@16@0:8")) {
+    originalProviderStatusBarStyle = (void *)method_setImplementation(providerStyle, (IMP)providerStatusBarStyle);
+    originalProviderStatusBarPartStyle = (void *)method_setImplementation(providerPartStyle, (IMP)providerStatusBarPartStyle);
+  }
 }

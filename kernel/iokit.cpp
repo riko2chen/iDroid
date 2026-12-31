@@ -3635,16 +3635,19 @@ void swap_end(Swap swap) {
   // Backpressure only after enqueue. A worker can already start the GPU wait.
   // Resume at one queued swap or after two periods. Never discard a producer fence or
   // block indefinitely if the caller must do more work to signal that fence.
-  const bool pace_inner = g_frame_pace && g_duo_inner_relay && g_duo_cover_relay && hostlink::g_refresh_hz == 120 &&
-      swap.display == 1 && swap.presentable && !is_eventless_swap(swap) && !Composer::composes(swap) &&
-      !g_swaps.empty() && g_swaps.back().display == 1 && !g_swaps.back().blank &&
-      g_front_on_host.load() && g_displays->shown.load() == 1 && g_displays->hinged.load() == 1 &&
-      g_displays->on[1].load() && !g_displays->fresh[1].load();
+  // Cover Home can queue several GPU-backed swaps during a single slow
+  // present too. Only pace a continuous run on the visible, settled panel.
+  const int display = swap.display;
+  const bool pace_duo = g_frame_pace && g_duo_inner_relay && g_duo_cover_relay && hostlink::g_refresh_hz == 120 &&
+      (display == 0 || display == 1) && swap.presentable && !is_eventless_swap(swap) && !Composer::composes(swap) &&
+      !g_swaps.empty() && g_swaps.back().display == display && !g_swaps.back().blank &&
+      g_front_on_host.load() && g_displays->shown.load() == display && g_displays->hinged.load() == display &&
+      g_displays->on[display].load() && !g_displays->fresh[display].load();
   g_swaps.push_back(std::move(swap));
-  if (pace_inner) {
+  if (pace_duo) {
     g_swaps_changed.notify_all();
-    g_swaps_drained.wait_for(hold, std::chrono::nanoseconds(2000000000ull / 120), [] {
-      return g_swaps.size() <= 1 || g_displays->hinged.load() != 1;
+    g_swaps_drained.wait_for(hold, std::chrono::nanoseconds(2000000000ull / 120), [display] {
+      return g_swaps.size() <= 1 || g_displays->hinged.load() != display || !g_displays->on[display].load();
     });
     return;
   }

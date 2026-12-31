@@ -443,21 +443,23 @@ final class GuestFiles {
         }
     }
 
-    /** Builds the boot-specific metadata copy that permits Settings display links above 60 Hz. */
-    static boolean duoSettingsInfo(Context c, File root) {
+    /** Builds the boot-specific metadata copy that permits the app's display links above 60 Hz. */
+    static boolean duoRefreshInfo(Context c, File root, boolean home) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return false;
         Process helper = null;
         try {
-            File log = new File(root.getParentFile(), "fwprep-duo-settings.log");
-            helper = new ProcessBuilder(fwprep.getPath(), "duo-settings", "-root", root.getPath())
+            File log = new File(root.getParentFile(), home ? "fwprep-duo-home.log" : "fwprep-duo-settings.log");
+            ProcessBuilder prep = new ProcessBuilder(fwprep.getPath(), "duo-settings", "-root", root.getPath());
+            if (home) prep.command().add("-home");
+            helper = prep
                     .redirectErrorStream(true)
                     .redirectOutput(log)
                     .start();
             if (BootWait.exited(helper, 5) && helper.exitValue() == 0) return true;
-            Log.w(TAG, "cannot prepare high-refresh Duo Settings metadata (see " + log + ")");
+            Log.w(TAG, "cannot prepare Duo high-refresh metadata (see " + log + ")");
         } catch (IOException e) {
-            Log.w(TAG, "cannot prepare high-refresh Duo Settings metadata", e);
+            Log.w(TAG, "cannot prepare Duo high-refresh metadata", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {

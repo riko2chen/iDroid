@@ -72,8 +72,12 @@ xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=17.0 -Os -fobjc-ar
 codesign -f -s - "$O/idroid-sensors.dylib"
 
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -Os -Wall \
+  -fobjc-arc -Werror -c guest/panel/DuoHomeRefresh.m -o "$O/duo-home-refresh.o"
+
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -Os -Wall \
   -dynamiclib -install_name /usr/libexec/idroid-status-bar.dylib -framework Foundation \
-  guest/panel/StatusBar.m guest/panel/HomeLayout.m guest/panel/IconEditing.m guest/panel/IconKeeping.m guest/panel/DuoLayout.m -o "$O/idroid-status-bar.dylib"
+  -framework UIKit -framework QuartzCore "$O/duo-home-refresh.o" \
+  guest/panel/StatusBar.m guest/panel/HomeLayout.m guest/panel/IconEditing.m guest/panel/IconKeeping.m guest/panel/DuoLayout.m guest/panel/DuoHomeLayout.m -o "$O/idroid-status-bar.dylib"
 codesign -f -s - "$O/idroid-status-bar.dylib"
 
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -Wall -Werror -fobjc-arc \

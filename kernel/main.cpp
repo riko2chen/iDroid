@@ -66,7 +66,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--panel2 WxH] [--duo-inner-relay] [--duo-cover-relay] [--duo-settings-high-refresh] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--panel2 WxH] [--duo-inner-relay] [--duo-cover-relay] [--duo-settings-high-refresh] [--duo-home-high-refresh] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
           "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
@@ -193,6 +193,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--carplay")) g_carplay = true;
     else if (!strcmp(argv[i], "--carplay-bluetooth")) bluetooth::wireless_iap = true;
     else if (!strcmp(argv[i], "--duo-settings-high-refresh")) proc::g_duo_settings_high_refresh = true;
+    else if (!strcmp(argv[i], "--duo-home-high-refresh")) proc::g_duo_home_high_refresh = true;
     else if (!strcmp(argv[i], "--duo-cover-relay")) iokit::g_duo_cover_relay = true;
     else if (!strcmp(argv[i], "--duo-inner-relay")) iokit::g_duo_inner_relay = true;
     else if (!strcmp(argv[i], "--panel2") && i + 1 < argc) {
@@ -323,8 +324,10 @@ int main(int argc, char** argv) {
     hostlink::g_scan_limit = 120;
     logf("Duo: refresh %d Hz, cover scan limit %d Hz", hostlink::g_refresh_hz, hostlink::g_scan_limit);
   }
-  proc::g_duo_settings_high_refresh &= iokit::g_duo_inner_relay && iokit::g_duo_cover_relay &&
-                                      identity::get().panel2_width && hostlink::g_refresh_hz >= 120;
+  const bool duo_high_refresh = iokit::g_duo_inner_relay && iokit::g_duo_cover_relay &&
+                                identity::get().panel2_width && hostlink::g_refresh_hz >= 120;
+  proc::g_duo_settings_high_refresh &= duo_high_refresh;
+  proc::g_duo_home_high_refresh &= duo_high_refresh;
   // Determine System-volume seal policy once from the host-selected guest root and preserve
   // it across all guest fork/exec calls (never derived from guest Mach-O metadata).
   darwin::g_macos_ssv = identity::mac();

@@ -30,7 +30,7 @@ func TestPrepareDuoSettingsInfo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := prepareDuoSettingsInfo(root); err != nil {
+			if err := duoSettingsCmd([]string{"-root", root}); err != nil {
 				t.Fatal(err)
 			}
 			after, err := os.ReadFile(original)
@@ -50,13 +50,13 @@ func TestPrepareDuoSettingsInfo(t *testing.T) {
 			if !reflect.DeepEqual(got, expected) {
 				t.Fatalf("unexpected Settings fields: %#v", got)
 			}
-			if err := prepareDuoSettingsInfo(root); err != nil {
+			if err := prepareDuoRefreshInfo(root, duoSettingsBundle); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Remove(original); err != nil {
 				t.Fatal(err)
 			}
-			if err := prepareDuoSettingsInfo(root); err == nil {
+			if err := prepareDuoRefreshInfo(root, duoSettingsBundle); err == nil {
 				t.Fatal("a previous copy must not enable the current boot without the original")
 			}
 		})
@@ -78,7 +78,7 @@ func TestPrepareDuoSettingsInfoBlocksRootEscapes(t *testing.T) {
 	if err := os.Symlink(outsideSource, original); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareDuoSettingsInfo(root); err == nil {
+	if err := prepareDuoRefreshInfo(root, duoSettingsBundle); err == nil {
 		t.Fatal("accepted an original symlink")
 	}
 	if err := os.Remove(original); err != nil {
@@ -92,7 +92,7 @@ func TestPrepareDuoSettingsInfoBlocksRootEscapes(t *testing.T) {
 	if err := os.Symlink(outside, dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := prepareDuoSettingsInfo(root); err == nil {
+	if err := prepareDuoRefreshInfo(root, duoSettingsBundle); err == nil {
 		t.Fatal("accepted an output directory outside the guest")
 	}
 	entries, err := os.ReadDir(outside)
@@ -107,8 +107,45 @@ func TestPrepareDuoSettingsInfoRejectsOtherBundle(t *testing.T) {
 		"CFBundleIdentifier": "com.example.OtherApp",
 		"CFBundleExecutable": "Preferences",
 	}, plist.BinaryFormat)
-	if err := prepareDuoSettingsInfo(root); err == nil {
+	if err := prepareDuoRefreshInfo(root, duoSettingsBundle); err == nil {
 		t.Fatal("accepted a plist for another bundle")
+	}
+}
+
+func TestPrepareDuoHomeInfo(t *testing.T) {
+	root := t.TempDir()
+	original := filepath.Join(root, springBoardInfoPlist)
+	want := map[string]any{
+		"CFBundleIdentifier":  "com.apple.springboard",
+		"CFBundleExecutable":  "SpringBoard",
+		"CFBundleDisplayName": "Example Home",
+		settingsHighFrameKey:  false,
+	}
+	writeSettingsInfoFixture(t, original, want, plist.BinaryFormat)
+	before, err := os.ReadFile(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := duoSettingsCmd([]string{"-root", root, "-home"}); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.ReadFile(original); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("original SpringBoard plist changed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, duoSettingsInfoPlist)); !os.IsNotExist(err) {
+		t.Fatalf("-home made a Settings copy: %v", err)
+	}
+	copyContents, err := os.ReadFile(filepath.Join(root, duoHomeInfoPlist))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if _, err := plist.Unmarshal(copyContents, &got); err != nil {
+		t.Fatal(err)
+	}
+	want[settingsHighFrameKey] = true
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("unexpected SpringBoard fields: %#v", got)
 	}
 }
 
