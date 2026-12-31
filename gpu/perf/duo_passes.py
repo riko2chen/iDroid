@@ -20,7 +20,7 @@ def analyze(lines, canvas):
         header = HEADER.search(line)
         if not header:
             continue
-        counted = False
+        xr = []
         for size, desc, interrupts, ns in PASS.findall(line):
             if size != 'R' + canvas:
                 continue
@@ -32,15 +32,21 @@ def analyze(lines, canvas):
                 stage = 'XR10'
                 counts['slots-' + str(len(slots))] += 1
                 counts['interruptions'] += int(interrupts)
-                if not counted and header[1] != '?':
-                    times['XR10-buffer'].append(int(header[1]) / 1e6)
-                    counted = True
+                target = desc.partition(',')[0]
+                action = desc.split(',', 3)[-1]
+                xr.append((target, action.partition('>')[0], ns))
             elif fmt in ('RGBA8Unorm', 'BGRA8Unorm'):
                 stage = 'RGBA8'
             else:
                 continue
             if ns != '?':
                 times[stage].append(int(ns) / 1e6)
+        if xr and header[1] != '?':
+            times['XR10-buffer'].append(int(header[1]) / 1e6)
+            if (len(xr) == 2 and xr[0][0] == xr[1][0]
+                    and xr[0][1] == 'Clear+Store' and xr[1][1] == 'Load+Store'
+                    and all(ns != '?' for _, _, ns in xr)):
+                times['XR10-pair'].append(sum(int(ns) for _, _, ns in xr) / 1e6)
     return times, counts
 
 

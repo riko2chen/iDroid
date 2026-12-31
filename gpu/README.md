@@ -525,7 +525,12 @@ covering each identical drag as described above. Run
 `python3 gpu/perf/duo_passes.py 1688x1902 before.log after.log`.
 The slot histogram counts full-canvas XR10 encoders. XR10-buffer counts
 each sampled command buffer containing such an encoder once, including
-its other operations. RGBA8 groups full-size 8-bit passes by format,
+its other operations. XR10-pair sums the two timed XR10 intervals when
+the buffer has exactly two full-canvas XR10 passes on the same slot-zero
+texture ID, first Clear+Store then Load+Store. Other work can intervene.
+The slot counts exclude the separate alpha plane. An XR10 target in
+slot zero with just one extra plane can keep both planes while unused
+trailing Memoryless colours are removed. RGBA8 groups full-size 8-bit passes by format,
 which alone does not identify the final display pass. Do not add these
 percentiles together. Compare at the same thermal status and check
 presentation separately with tracing off. Remove the added arguments

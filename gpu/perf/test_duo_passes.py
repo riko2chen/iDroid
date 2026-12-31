@@ -15,6 +15,17 @@ class PassTrace(unittest.TestCase):
         self.assertEqual(counts, {'slots-2': 1, 'slots-1': 1, 'interruptions': 1})
         self.assertFalse(analyze([row], '780x1828')[0])
 
+    def test_pair_requires_same_target_and_both_timestamps(self):
+        header = 'm2v-passes start=1 ns=9000000 truncated=false '
+        draw = 'R10x20/0#1,RGB10A82PXR10,Private,Clear+Store>1+0@0=3000000'
+        load = draw.replace('Clear', 'Load')
+        row = header + draw + ' ' + load
+        rows = [row, row.replace('#1', '#2', 1), row + ' ' + load,
+                row.replace('3000000', '?', 1), row.replace('Clear', 'Load')]
+        times, _ = analyze(rows, '10x20')
+        self.assertEqual(times['XR10-pair'], [6])
+        self.assertEqual(times['XR10-buffer'], [9] * 5)
+
     def test_missing_timestamps_are_not_zero(self):
         header = 'm2v-passes start=? ns=? truncated=false '
         draw = 'R10x20/0#99,RGBA8Unorm,Private,DontCare+Store>2+0@0='
