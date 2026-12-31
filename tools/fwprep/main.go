@@ -16,6 +16,7 @@
 //	                                                         job cache (launchd.go)
 //	fwprep locale -root DIR [-locale L ...]                  Android's language, region,
 //	                                                         clock format, appearance (locale.go)
+//	fwprep duo-settings -root DIR                            iPhone Duo Settings display-rate metadata
 //	fwprep ls IMAGE.aea [PATH], extract, decrypt              looking into the images
 //	fwprep ota OTA.aea DEST [DEVICETREE]                     an OTA update's System volume (ota.go)
 //	fwprep tv-graphics WATCH.bundle TV.bundle                the watch's Metal client as tvOS's (tvgraphics.go)
@@ -73,6 +74,8 @@ func main() {
 		err = jobCmd(os.Args[2:])
 	case "locale":
 		err = localeCmd(os.Args[2:])
+	case "duo-settings":
+		err = duoSettingsCmd(os.Args[2:])
 	case "wifi":
 		err = wifiCmd(os.Args[2:])
 	case "sileo":
@@ -105,6 +108,7 @@ func usage() {
        fwprep watch-timer < watch-timer-preferences
        fwprep job -root DIR [-packages] [-carplay] [-watch-companion] [-island-fill yes|no] [-lockscreen yes|no]
        fwprep locale -root DIR [-locale L] [-languages A,B] [-hour24 yes|no] [-dark yes|no]
+       fwprep duo-settings -root DIR
        fwprep wifi -root DIR [-remove]
        fwprep sileo list
        fwprep sileo tar DOWNLOADS > JB.tar`)

@@ -73,8 +73,13 @@ codesign -f -s - "$O/idroid-sensors.dylib"
 
 xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -Os -Wall \
   -dynamiclib -install_name /usr/libexec/idroid-status-bar.dylib -framework Foundation \
-  guest/panel/StatusBar.m guest/panel/HomeLayout.m guest/panel/IconEditing.m guest/panel/IconKeeping.m -o "$O/idroid-status-bar.dylib"
+  guest/panel/StatusBar.m guest/panel/HomeLayout.m guest/panel/IconEditing.m guest/panel/IconKeeping.m guest/panel/DuoLayout.m -o "$O/idroid-status-bar.dylib"
 codesign -f -s - "$O/idroid-status-bar.dylib"
+
+xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=27.0 -Os -Wall -Werror -fobjc-arc \
+  -dynamiclib -install_name /usr/libexec/idroid-settings-refresh.dylib -framework Foundation \
+  -framework UIKit -framework QuartzCore guest/panel/SettingsRefresh.m -o "$O/idroid-settings-refresh.dylib"
+codesign -f -s - "$O/idroid-settings-refresh.dylib"
 
 # User-session input source for the Mac key bar.
 xcrun -sdk macosx clang -arch arm64 -mmacosx-version-min=14.0 -Os -Wall \

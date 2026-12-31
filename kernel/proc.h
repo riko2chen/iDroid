@@ -478,6 +478,8 @@ extern bool g_sileo_enabled;  // read-only boot decision for the installer
 extern bool g_tweaks_enabled;
 // --refresh HZ, as the variable Core Animation reads its display's beat from (null: none):
 // added to the environment of every program.
+extern bool g_duo_settings_high_refresh;
+extern bool g_settings_process;
 extern const char* g_panel_env;
 // The persona a process runs in (kNoPersona: none, or no such process): the one it was
 // spawned into, or its parent's. A process no spawn put into one is in none on the phone's

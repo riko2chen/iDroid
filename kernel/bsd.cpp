@@ -206,6 +206,17 @@ void disk_stat(struct stat* st, bool raw, uint32_t rdev) {
   st->st_blksize = 4096;
 }
 
+// Preferences reads its bundle metadata before UIKit starts. Keep the
+// original bundle in place and expose fwprep's opt-in copy only to that
+// process, for ordinary reads and the matching size query.
+static const char* settings_info(const char* guest) {
+  if (!proc::g_settings_process || strcmp(guest, "/Applications/Preferences.app/Info.plist")) return guest;
+  constexpr const char* copy = "/System/Library/Caches/idroid/Preferences-HighRefresh.plist";
+  char host[path::kMax];
+  if (path::resolve(copy, true, host, nullptr, nullptr, true) || access(host, R_OK)) return guest;
+  return copy;
+}
+
 int at_path_str(int64_t dirfd, const char* gpth, bool follow, char* host_out,
                 struct stat* st_out = nullptr, bool* have_st = nullptr,
                 bool no_link_anywhere = false) {
@@ -217,7 +228,7 @@ int at_path_str(int64_t dirfd, const char* gpth, bool follow, char* host_out,
     b = base;
   }
   if (st_out && have_st && !no_link_anywhere)
-    return path::resolve_stat(gpth, follow, host_out, st_out, have_st, b);
+    return path::resolve_stat(follow ? settings_info(gpth) : gpth, follow, host_out, st_out, have_st, b);
   return path::resolve(gpth, follow, host_out, nullptr, b, no_link_anywhere);
 }
 
@@ -940,7 +951,8 @@ Sys do_open(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode) {
   if (int e = copy_in_str(p, gpth, sizeof gpth)) return Sys::fail(e);
   char host_path[path::kMax];
   bool follow = !(dflags & (d::O_NOFOLLOW_ | d::O_SYMLINK_));
-  if (int e = at_path_str(dirfd, gpth, follow, host_path)) return Sys::fail(e);
+  const bool read_info = follow && !(dflags & (d::O_WRONLY_ | d::O_RDWR_ | d::O_CREAT_ | d::O_TRUNC_ | d::O_APPEND_));
+  if (int e = at_path_str(dirfd, read_info ? settings_info(gpth) : gpth, follow, host_path)) return Sys::fail(e);
   int lflags = d::open_flags_to_linux(dflags, host_path);
   // Keep O_NOFOLLOW on host open(2) for "/.nofollow/" paths so a concurrent swap of the
   // final component to a symlink after path::resolve() cannot open or truncate its target.
@@ -3759,7 +3771,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       bool follow = n == B_stat64 || n == B_stat64_extended;
       struct stat st;
       bool have_st = false;
-      if (int e = follow ? path::resolve_stat(gpth, true, hp, &st, &have_st)
+      if (int e = follow ? path::resolve_stat(settings_info(gpth), true, hp, &st, &have_st)
                          : path::resolve(gpth, false, hp))
         return Sys::fail(e);
       if (sandbox::host_path_denied(hp, false)) return Sys::fail(d::EPERM_);

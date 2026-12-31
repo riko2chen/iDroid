@@ -119,7 +119,8 @@ public class BootStatsTest {
         if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", "--dynamic-island", "always", "--gpu", "@host")))
             throw new AssertionError("GPU after the Dynamic Island's mode");
         for (String flag : new String[]{"--no-qos-nice", "--pacga-trap", "--home-cores", "--adaptive-phase", "--no-frame-pace",
-                "--direct-lookup", "--carplay", "--no-carplay", "--carplay-bluetooth", "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder"}) {
+                "--direct-lookup", "--carplay", "--no-carplay", "--carplay-bluetooth", "--avc-decoder", "--hevc-decoder", "--vp9-decoder", "--av1-decoder",
+                "--duo-settings-high-refresh"}) {
             if (BootStats.optionWidth(flag) != 1) throw new AssertionError("expected width 1 for " + flag);
             if (!BootStats.requestsGpu(java.util.Arrays.asList("ikernel", flag, "--gpu", "@host")))
                 throw new AssertionError("GPU host after " + flag);
@@ -147,6 +148,14 @@ public class BootStatsTest {
         }) {
             if (BootStats.requestsGpu(java.util.Arrays.asList(command))) throw new AssertionError("CPU mode");
         }
+        if (BootStats.refreshRate(java.util.Arrays.asList("ikernel", "--duo-settings-high-refresh",
+                "--refresh", "120", "--refresh", "invalid", "/sbin/launchd", "--refresh", "30")) != 120)
+            throw new AssertionError("high refresh with bundled Settings metadata");
+        if (BootStats.refreshRate(java.util.Arrays.asList("ikernel", "--refresh", "120",
+                "--refresh", "60", "--", "--refresh", "120")) != 60)
+            throw new AssertionError("the last supported refresh before the guest wins");
+        if (BootStats.refreshRate(java.util.Arrays.asList("ikernel", "/sbin/launchd")) != 60)
+            throw new AssertionError("default guest refresh");
         BootStats b = new BootStats(100, 500);
         if (b.ended()) throw new AssertionError();
         BootStats failure = new BootStats(100, 0);

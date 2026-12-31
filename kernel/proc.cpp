@@ -80,6 +80,9 @@ const char* g_p_core_programs = nullptr;
 const char* g_e_core_programs = nullptr;
 bool g_sileo_enabled = false;
 bool g_tweaks_enabled = false;
+bool g_duo_settings_high_refresh = false;
+bool g_settings_process = false;
+static constexpr char kSettings[] = "/Applications/Preferences.app/Preferences";
 const char* g_panel_env = nullptr;
 namespace {
 
@@ -643,10 +646,18 @@ int guest_env(const char* gpath, const char** out) {
     char host[path::kMax];
     if (path::resolve("/usr/libexec/idroid-status-bar.dylib", true, host) == 0 && access(host, R_OK) == 0) {
       out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-status-bar.dylib";
+      if (identity::get().panel2_width) out[n++] = "IDROID_DUAL_PANEL=1";
       static const char* hole = getenv("IDROID_CAMERA_HOLE");
       static const std::string variable = std::string("IDROID_CAMERA_HOLE=") + (hole ? hole : "");
       if (hole) out[n++] = variable.c_str();
     }
+  }
+  if (g_duo_settings_high_refresh && !strcmp(gpath, kSettings)) {
+    for (int i = 0; i < n; ++i)
+      if (std::string_view(out[i]).starts_with("DYLD_INSERT_LIBRARIES=")) return n;
+    char host[path::kMax];
+    if (!path::resolve("/usr/libexec/idroid-settings-refresh.dylib", true, host) && !access(host, R_OK))
+      out[n++] = "DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-settings-refresh.dylib";
   }
   // Only the system Camera needs CameraUI's dual-wide zoom conversion adjusted.
   if (identity::phone() && std::string_view(gpath).ends_with("/Camera.app/Camera")) {
@@ -1547,6 +1558,7 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
     // The host thread name shows the guest program in ps/top (15 characters).
     const char* base = strrchr(resolved, '/');
     prctl(PR_SET_NAME, base ? base + 1 : resolved, 0, 0, 0);
+    g_settings_process = g_duo_settings_high_refresh && !strcmp(resolved, kSettings);
     log_program(base ? base + 1 : resolved);
     ipc::set_task_comm(ipc::current_task(), base ? base + 1 : resolved);
   }

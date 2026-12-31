@@ -443,6 +443,29 @@ final class GuestFiles {
         }
     }
 
+    /** Builds the boot-specific metadata copy that permits Settings display links above 60 Hz. */
+    static boolean duoSettingsInfo(Context c, File root) {
+        File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+        if (!fwprep.exists()) return false;
+        Process helper = null;
+        try {
+            File log = new File(root.getParentFile(), "fwprep-duo-settings.log");
+            helper = new ProcessBuilder(fwprep.getPath(), "duo-settings", "-root", root.getPath())
+                    .redirectErrorStream(true)
+                    .redirectOutput(log)
+                    .start();
+            if (BootWait.exited(helper, 5) && helper.exitValue() == 0) return true;
+            Log.w(TAG, "cannot prepare high-refresh Duo Settings metadata (see " + log + ")");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot prepare high-refresh Duo Settings metadata", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            if (helper != null && helper.isAlive()) helper.destroyForcibly();
+        }
+        return false;
+    }
+
     /**
      * Core Animation composites into an 8-bit framebuffer: a managed preference of the user,
      * CAEnableDeepFramebuffer false, which `fwprep data` writes into a Data volume it makes, and

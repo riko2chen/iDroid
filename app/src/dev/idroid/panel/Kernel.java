@@ -392,6 +392,12 @@ final class Kernel {
         int beforeExtra = cmd.size();
         cmd.addAll(extra);
         boolean requestsGpu = BootStats.requestsGpu(cmd);
+        if (device == Device.DUO && DuoDisplay.fitted() && program.isEmpty() && !cpuDisplay
+                && requestsGpu && gpu.contains("--duo-inner-relay") && gpu.contains("--duo-cover-relay")
+                && BootStats.refreshRate(cmd) >= 120
+                && Math.round(Gpu.allowedRate(c, false)) >= 120 && GuestFiles.duoSettingsInfo(c, root)) {
+            cmd.add(beforeExtra, "--duo-settings-high-refresh");
+        }
         if (device.ios()) Locales.reduceTransparency(c, root, cpuDisplay);
         if (program.isEmpty()) cmd.add("/sbin/launchd"); else cmd.addAll(program);
         File ended = new File(home, "ikernel.reboot");

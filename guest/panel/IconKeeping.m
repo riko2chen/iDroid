@@ -3,6 +3,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #include <dispatch/dispatch.h>
+#include <stdlib.h>
 #include <string.h>
 
 // A page of the Home Screen and Today View takes away the views of what scrolls out of it, and
@@ -117,6 +118,10 @@ static Method typed(Class owner, const char *name, const char *type) {
 }
 
 __attribute__((constructor)) static void installIconKeeping(void) {
+  // On Duo the two Home Screens have separate lists and widget scenes. Holding
+  // the old list visible across a fold can leave the other screen's widgets
+  // showing their empty placeholders. Let SpringBoard manage both lists.
+  if (getenv("IDROID_DUAL_PANEL")) return;
   @autoreleasepool {
     Class list = NSClassFromString(@"SBIconListView");
     Method set = typed(list, "setCellVisibility:visibleGridCellIndexes:prefetchedGridCellIndexes:", "v40@0:8q16@24@32");

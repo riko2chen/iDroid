@@ -58,6 +58,7 @@ final class BootStats {
         if ("--direct-lookup".equals(arg) || "--carplay-bluetooth".equals(arg) || "--carplay".equals(arg)
                 || "--no-carplay".equals(arg)) return 1;
         return "--no-qos-nice".equals(arg) || "--duo-inner-relay".equals(arg)
+                || "--duo-settings-high-refresh".equals(arg)
                 || "--duo-cover-relay".equals(arg) || "--sileo".equals(arg)
                 || "--tweaks".equals(arg) || decoderFlag(arg) || "--pacga-trap".equals(arg)
                 || "--home-cores".equals(arg) || "--adaptive-phase".equals(arg)
@@ -212,6 +213,27 @@ final class BootStats {
             i += width - 1;
         }
         return gpu;
+    }
+
+    /** Last supported refresh override before the guest executable, as in ikernel. */
+    static int refreshRate(java.util.List<String> command) {
+        int rate = 60;
+        for (int i = 1; i < command.size(); ) {
+            String option = command.get(i);
+            if (!option.startsWith("-") || "--".equals(option)) break;
+            int width = optionWidth(option);
+            if (i + width > command.size()) break;
+            if ("--refresh".equals(option)) {
+                try {
+                    int value = Integer.parseInt(command.get(i + 1));
+                    if (value >= 10 && value <= 240) rate = value;
+                } catch (NumberFormatException e) {
+                    // ikernel also skips unsupported rates.
+                }
+            }
+            i += width;
+        }
+        return rate;
     }
 
     /** Last --dynamic-island mode in extra ikernel arguments, or null when not overridden. */
