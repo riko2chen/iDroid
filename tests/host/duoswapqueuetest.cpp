@@ -30,7 +30,8 @@ struct Stream {
     auto generation = queue.enqueue(1, now);
     auto probe = queue;
     probe.start(generation, now);
-    return probe.pending_limit(now, now + ahead, older);
+    const auto at = now + probe.service_ns() * 3 / 4;
+    return probe.tail_budget(at, at + ahead, older) ? 0 : 1;
   }
 };
 
@@ -45,17 +46,19 @@ int main() {
   check(s.limit(P / 2) == 1, "reserve a run of four slow samples");
   s.sample(3 * P / 2);
   check(s.limit(P / 2) == 0, "sustained work threatens the next beat");
-  check(s.limit(4 * P) == 1 && s.limit(4 * P, 2) == 0,
-        "predicted deadline depends on the work in the queue");
+  check(s.limit(4 * P) == 1 && s.limit(P / 2, 1) == 1,
+        "preserve overlap with a distant deadline or older pending work");
   check(s.limit(5 * P) == 1, "far future target uses baseline");
-  check(s.queue.pending_limit(s.now, s.now + P, 1) == 1, "idle worker uses baseline");
+  check(s.queue.tail_budget(s.now, s.now + P, 0) == 0, "idle worker uses baseline");
   const auto active = s.queue.enqueue(1, s.now);
   s.queue.start(active, s.now);
-  check(s.queue.pending_limit(s.now, 0, 1) == 1 &&
-        s.queue.pending_limit(s.now, s.now - 3 * P, 1) == 1, "missing and stale targets use baseline");
-  check(s.queue.pending_limit(s.now, s.now - P / 2, 1) == 0, "a recent missed target can tighten");
-  check(s.queue.pending_limit(s.now + P, s.now + 3 * P, 0) == 1,
-        "less outstanding work fits as the active swap progresses");
+  const auto tail = s.now + s.queue.service_ns() * 3 / 4;
+  check(!s.queue.tail_budget(tail, 0, 0) && !s.queue.tail_budget(tail, tail - 3 * P, 0),
+        "missing and stale targets use baseline");
+  check(s.queue.tail_budget(tail, tail - P / 2, 0) == s.queue.service_ns() - (tail - s.now),
+        "only wait for the remaining tail of a copy");
+  check(!s.queue.tail_budget(s.now + P / 4, s.now + P, 0), "never wait on a fresh copy");
+  check(!s.queue.tail_budget(s.now + 2 * P, s.now + 2 * P, 0), "late worker preserves overlap");
 
   for (int i = 0; i < 4; ++i) s.sample(P / 2);
   check(s.limit(P / 2) == 1, "light copies restore baseline during motion");

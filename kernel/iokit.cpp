@@ -3671,13 +3671,13 @@ void swap_end(Swap swap) {
       settled_duo_swap_display(display);
   const bool same_queue = g_swaps.empty() || (g_swaps.back().display == display && !g_swaps.back().blank);
   const bool pace_duo = settled_duo && same_queue && !g_swaps.empty();
-  size_t pending_limit = 1;
+  uint64_t tail_ns = 0;
   uint64_t generation = 0, service_ns = 0;
   if (g_duo_adaptive_queue) {
     if (settled_duo && same_queue) {
       generation = swap.queue_generation = g_duo_swap_queue.enqueue(display, swap.queued_ns);
       const uint64_t requested_ns = swap.requested ? ns_of_mach_time(swap.requested) : 0;
-      pending_limit = g_duo_swap_queue.pending_limit(swap.queued_ns, requested_ns, g_swaps.size());
+      tail_ns = g_duo_swap_queue.tail_budget(frames_now_ns(), requested_ns, g_swaps.size());
       service_ns = g_duo_swap_queue.service_ns();
     } else {
       g_duo_swap_queue.reset();
@@ -3686,19 +3686,19 @@ void swap_end(Swap swap) {
   }
   const uint32_t swap_id = swap.id;
   g_swaps.push_back(std::move(swap));
-  if (pace_duo || pending_limit == 0) {
+  if (pace_duo || tail_ns) {
     g_swaps_changed.notify_all();
     const bool drained = g_swaps_drained.wait_for(
-        hold, std::chrono::nanoseconds(DuoSwapQueue::kMaxWait), [=] {
-          if (g_swaps.size() <= pending_limit) return true;
-          if (pending_limit == 0 && (!g_duo_swap_queue.current(generation) || !settled_duo_swap_display(display)))
+        hold, std::chrono::nanoseconds(tail_ns ? tail_ns : DuoSwapQueue::kMaxWait), [=] {
+          if (g_swaps.size() <= (tail_ns ? 0u : 1u)) return true;
+          if (tail_ns && (!g_duo_swap_queue.current(generation) || !settled_duo_swap_display(display)))
             return true;
           return g_displays->hinged.load() != display || !g_displays->on[display].load();
         });
     hold.unlock();
-    if (pending_limit == 0 && log_on(Log::kFrames))
-      logf("duo queue: display=%d swap=%u service=%llu us drained=%d",
-           display, swap_id, (unsigned long long)service_ns / 1000, drained);
+    if (tail_ns && log_on(Log::kFrames))
+      logf("duo queue: display=%d swap=%u service=%llu us tail=%llu us drained=%d",
+           display, swap_id, (unsigned long long)service_ns / 1000, (unsigned long long)tail_ns / 1000, drained);
     return;
   }
   hold.unlock();

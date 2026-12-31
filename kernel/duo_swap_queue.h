@@ -55,18 +55,21 @@ class DuoSwapQueue {
   bool current(uint64_t generation) const { return display_ >= 0 && generation_ == generation; }
   uint64_t service_ns() const { return service_ns_; }
 
-  // Number of queued swaps allowed when SwapEnd returns. One swap can
-  // independently be in the worker. Only ask the producer to wait until this
-  // swap reaches the worker if queued work threatens its requested beat.
-  size_t pending_limit(uint64_t now, uint64_t requested, size_t older) const {
-    if (!congested_ || !started_at_ || !requested ||
+  // Extra backpressure may only occupy the predicted tail of an active
+  // copy. Waiting for a whole new copy serializes the producer with the
+  // worker. Leave the normal one-pending policy intact whenever there
+  // are older pending swaps or the current copy has overrun the model.
+  uint64_t tail_budget(uint64_t now, uint64_t requested, size_t older) const {
+    if (!congested_ || older || !started_at_ || now <= started_at_ || !requested ||
         (requested < now && now - requested > kMaxWait) ||
         (requested > now && requested - now > 4 * kPeriod))
-      return 1;
-    const uint64_t active_age = now - started_at_;
-    const uint64_t residual = service_ns_ > active_age ? service_ns_ - active_age : 0;
-    const uint64_t work = residual + (1 + std::min<size_t>(older, 3)) * service_ns_;
-    return requested <= now || work > requested - now ? 0 : 1;
+      return 0;
+    const uint64_t age = now - started_at_;
+    if (age >= service_ns_) return 0;
+    const uint64_t residual = service_ns_ - age;
+    if (residual > kPeriod || residual > age) return 0;
+    if (requested > now && residual + service_ns_ <= requested - now) return 0;
+    return residual;
   }
 
  private:
