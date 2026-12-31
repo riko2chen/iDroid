@@ -9,6 +9,7 @@
 # data directory.
 # IDROID_CA_LAB=1 selects the diagnostic Metal bundle. Add
 # IDROID_CA_HOME=1 to time SpringBoard callbacks in that lab build.
+# IDROID_DUO_TODAY_CLIP=1 tests the book pager independently of tracing.
 set -e
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
@@ -184,15 +185,22 @@ for daemon in build/guest-daemon/idroid-daemon \
     echo "build-apk.sh: no $daemon"
   fi
 done
-if [ "${IDROID_CA_HOME:-0}" = 1 ]; then
-  test "${IDROID_CA_LAB:-0}" = 1 || exit 1
+if [ "${IDROID_CA_HOME:-0}" = 1 ] || [ "${IDROID_DUO_TODAY_CLIP:-0}" = 1 ]; then
+  set --
+  if [ "${IDROID_CA_HOME:-0}" = 1 ]; then
+    test "${IDROID_CA_LAB:-0}" = 1 || exit 1
+    set -- gpu/perf/ca_lab/home_time.m
+  fi
+  if [ "${IDROID_DUO_TODAY_CLIP:-0}" = 1 ]; then
+    set -- "$@" -DIDROID_DUO_TODAY_CLIP
+  fi
   ca_home="$O/assets/daemons/idroid-status-bar.dylib"
   xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -Os -Wall -Werror \
     -dynamiclib -install_name /usr/libexec/idroid-status-bar.dylib -framework Foundation \
     -framework UIKit -framework QuartzCore build/guest-installer/duo-home-refresh.o \
     guest/panel/StatusBar.m guest/panel/HomeLayout.m guest/panel/IconEditing.m \
     guest/panel/IconKeeping.m guest/panel/DuoLayout.m guest/panel/DuoHomeLayout.m \
-    gpu/perf/ca_lab/home_time.m -o "$ca_home"
+    "$@" -o "$ca_home"
   codesign -f -s - "$ca_home"
 fi
 if [ -f build/guest-daemon/idroid-daemon-tvos ]; then

@@ -260,6 +260,10 @@ static void testToday(void) {
   root.proposed = CGRectMake(426, 0, 4, 951);
   page.center = CGPointMake(-211, 415.5);
   list.center = CGPointMake(-211, 1033.25);
+#ifndef IDROID_DUO_TODAY_CLIP
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  return;
+#endif
   assert(CGRectIsEmpty(rect()));
   CGRect reserved = [root _visibleRectForListView:list containerView:page.superview
       effectiveContainerSlotRects:nil iconVisibilityHandling:1 numberOfInitialIconPagesToPreferVisible:1];
@@ -337,16 +341,18 @@ class DuoHomeLayoutTest(unittest.TestCase):
         (directory / "UIKit" / "UIKit.h").write_text(UIKIT)
         harness = directory / "harness.m"
         harness.write_text(HARNESS)
-        cls.executable = directory / "duo-home-test"
-        process = subprocess.run(
-            ["xcrun", "clang", "-Wall", "-Werror", "-I", str(directory),
-             "-framework", "Foundation", "-framework", "CoreGraphics",
-             str(harness), str(ROOT / "guest/panel/DuoHomeLayout.m"),
-             "-o", str(cls.executable)],
-            capture_output=True, text=True, timeout=30,
-        )
-        if process.returncode:
-            raise RuntimeError(process.stderr)
+        cls.executables = [directory / "duo-home-test", directory / "duo-home-clip-test"]
+        for clip, executable in enumerate(cls.executables):
+            flags = ["-DIDROID_DUO_TODAY_CLIP"] if clip else []
+            process = subprocess.run(
+                ["xcrun", "clang", "-Wall", "-Werror", *flags, "-I", str(directory),
+                 "-framework", "Foundation", "-framework", "CoreGraphics",
+                 str(harness), str(ROOT / "guest/panel/DuoHomeLayout.m"),
+                 "-o", str(executable)],
+                capture_output=True, text=True, timeout=30,
+            )
+            if process.returncode:
+                raise RuntimeError(process.stderr)
 
     def run_case(self, case, enabled=True):
         environment = os.environ.copy()
@@ -354,11 +360,13 @@ class DuoHomeLayoutTest(unittest.TestCase):
             environment["IDROID_DUAL_PANEL"] = "1"
         else:
             environment.pop("IDROID_DUAL_PANEL", None)
-        process = subprocess.run(
-            [str(self.executable), case], env=environment,
-            capture_output=True, text=True, timeout=10,
-        )
-        self.assertEqual(process.returncode, 0, process.stderr)
+        for executable in self.executables:
+            with self.subTest(build=executable.name):
+                process = subprocess.run(
+                    [str(executable), case], env=environment,
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(process.returncode, 0, process.stderr)
 
     def test_only_full_home_on_upright_fitted_inner_screen_expands_slots(self):
         self.run_case("slots")

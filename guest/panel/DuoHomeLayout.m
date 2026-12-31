@@ -103,6 +103,7 @@ static BOOL scrollDock(UIView *folder, SEL cmd) {
   return uprightBook(folder) ? NO : originalScrollDock(folder, cmd);
 }
 
+#ifdef IDROID_DUO_TODAY_CLIP
 // The pager intersects the list with the whole window. Today also has a
 // vertical viewport inside a clipped half-page. Use its rows for the
 // duration of the horizontal reveal. Leave settled vertical scrolling alone.
@@ -151,6 +152,7 @@ static CGRect visibleRect(UIView *folder, SEL cmd, UIView *list, UIView *pager, 
   CGFloat end = MIN(frame.size.height, box.size.height - frame.origin.y);
   return end <= top ? r : CGRectMake(box.origin.x - frame.origin.x, top, width, end - top);
 }
+#endif
 
 static Method exact(Class owner, const char *name, const char *encoding) {
   Method m = owner ? class_getInstanceMethod(owner, sel_registerName(name)) : NULL;
@@ -186,6 +188,7 @@ __attribute__((constructor)) static void installDuoHomeLayout(void) {
   originalTrailing = (void *)method_setImplementation(trail, (IMP)layoutTrailing);
   originalScrollDock = (void *)method_setImplementation(scroll, (IMP)scrollDock);
 
+#ifdef IDROID_DUO_TODAY_CLIP
   // The implementation can be inherited. Leave all non-root folders alone.
   SEL selector = sel_registerName("_visibleRectForListView:containerView:effectiveContainerSlotRects:"
                                  "iconVisibilityHandling:numberOfInitialIconPagesToPreferVisible:");
@@ -196,4 +199,5 @@ __attribute__((constructor)) static void installDuoHomeLayout(void) {
     if (!class_addMethod(folder, selector, (IMP)visibleRect, type))
       method_setImplementation(rect, (IMP)visibleRect);
   }
+#endif
 }
