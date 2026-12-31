@@ -20,14 +20,32 @@ axis=${IDROID_DRAG_AXIS:-horizontal}
 clock=${IDROID_DRAG_CLOCK:-none}
 [[ "$clock" == none || "$clock" =~ ^/data/local/tmp/[A-Za-z0-9_-]+$ ]] || exit 2
 adb shell -T sh -s "${1:-home}" "${2:-850}" "$clock" "$axis" "$plan" <<'ANDROID' | awk '
+BEGIN { strict = ENVIRON["IDROID_REQUIRE_HISTORY"] == "1" }
 $1 == "input_start" { begin = $2; print; next }
 $1 == "input_end" { print; next }
 $1 == "cover" { cover = 1; next }
 # SurfaceFlinger keeps a short rolling history. Only count new presentations.
 $1 == "battery" { printf "Battery temperature %.1f C\n", $2 / 10 }
+$1 == "snapshot_end" && strict {
+    # A complete rolling history must share an actual presentation with
+    # the previous poll. Require both timestamps so a repeated buffer alone
+    # cannot hide that we missed a whole ring of fresh presentations.
+    if (!entries || (snapshots && !overlap)) incomplete = 1
+    for (key in prev) delete prev[key]
+    for (key in curr) { prev[key] = 1; delete curr[key] }
+    snapshots++
+    entries = overlap = 0
+    next
+}
 $1 == "before" || $1 == "present" {
     # Ignore empty slots and unsignalled fences in either snapshot.
     for (i = 2; i <= 4; i++) if ($i <= 0 || $i >= 9223372036854775807) next
+    if (strict) {
+        key = $3 SUBSEP $4
+        if (key in prev) overlap = 1
+        curr[key] = 1
+        entries++
+    }
     if ($1 == "before" && $3 > cutoff) cutoff = $3
     if (!($4 in first) || $3 < first[$4]) first[$4] = $3
     next
@@ -62,6 +80,10 @@ $1 == "before" || $1 == "present" {
     copy_ms += $3 * $10
 }
 END {
+    if (strict && (incomplete || snapshots < 2 || entries)) {
+        print "Incomplete SurfaceFlinger snapshot history" > "/dev/stderr"; exit 1
+    }
+    if (strict) print "continuous_snapshots", snapshots
     if (!cover && intervals < 3) { print "Too few display samples" > "/dev/stderr"; exit 1 }
     if (!cover) printf "\n%d frames in %.2f s, %.1f FPS delivered to the app\n", frames, seconds, frames / seconds
     # As in present.py, take the earliest presentation of each buffer across both
@@ -151,6 +173,7 @@ if [ "$1" = duo-cover ]; then
 fi
 latency() {
     dumpsys SurfaceFlinger --latency "$layer" | awk -v tag="$1" 'NF == 3 {print tag, $1, $2, $3}'
+    echo snapshot_end
 }
 if [ -n "$layer" ]; then latency before; fi
 sample_duo=0

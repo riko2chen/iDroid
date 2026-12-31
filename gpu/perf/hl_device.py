@@ -146,7 +146,8 @@ def drag(directory, inner, plan, vertical=False):
         raise RuntimeError('panel changed before replay')
     pid = shell('pidof ' + PKG)
     offsets = {k: int(shell(RUN + 'stat -c %s ' + _file(k))) for k in ('gpu-host', 'ikernel')}
-    env = dict(os.environ, IDROID_TRACE_GLASS='1', IDROID_DRAG_PLAN=plan, IDROID_DRAG_CLOCK=CLOCK,
+    env = dict(os.environ, IDROID_TRACE_GLASS='1', IDROID_REQUIRE_HISTORY='1',
+               IDROID_DRAG_PLAN=plan, IDROID_DRAG_CLOCK=CLOCK,
                IDROID_DRAG_AXIS='vertical' if vertical else 'horizontal')
     sf = directory / 'present.log'
     sf.write_bytes(run('bash', str(HERE / 'app-drag.sh'), tag, '850', env=env))

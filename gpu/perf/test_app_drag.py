@@ -10,7 +10,8 @@ SCRIPT = Path(__file__).with_name("app-drag.sh")
 
 
 class AppDragTest(unittest.TestCase):
-    def measure(self, after, before="", layer="iDroid panel#42", mode="home", duration=None, trace=False):
+    def measure(self, after, before="", layer="iDroid panel#42", mode="home", duration=None,
+                trace=False, strict=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             # Run the device heredoc locally. The first swipe changes the snapshot.
@@ -42,7 +43,8 @@ fi""",
             (root / "before").write_text(before)
             (root / "after").write_text(after)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LAYER=layer, LC_ALL="C",
-                       IDROID_TRACE_GLASS="1" if trace else "0")
+                       IDROID_TRACE_GLASS="1" if trace else "0",
+                       IDROID_REQUIRE_HISTORY="1" if strict else "0")
             args = ["bash", str(SCRIPT.resolve()), mode]
             if duration is not None:
                 args.append(str(duration))
@@ -57,6 +59,16 @@ fi""",
         for duration in (420, 1350):
             self.measure("1 20000000 19000000\n1 30000000 29000000\n",
                          mode="duo-cover-gpu", duration=duration)
+
+    def test_history_requires_a_shared_ready_and_present_pair(self):
+        before = "1 20000000 19000000\n"
+        newer = "1 40000000 39000000\n1 50000000 49000000\n"
+        out = self.measure(before + newer, before=before, strict=True, trace=True)
+        self.assertIn("continuous_snapshots 2", out)
+        for first in ("", "1 30000000 19000000\n", "1 20000000 17000000\n"):
+            with self.assertRaises(subprocess.CalledProcessError) as cm:
+                self.measure(first + newer, before=before, strict=True, trace=True)
+            self.assertIn("Incomplete SurfaceFlinger", cm.exception.stderr)
 
     def test_trace_emits_distinct_new_presentations_with_full_precision(self):
         output = self.measure("""1 64000000000001 61000000000002

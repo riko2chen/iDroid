@@ -160,3 +160,17 @@ in Preferences, scrolling and exiting passed twelve layout checks. The first
 fresh presentation still took 788 ms on a cold process and 379 ms on a warm
 process in that run. Keep this as an input latency counterexample. This
 does not resolve blank Home widgets or validate physical hinge transitions.
+
+Full binding traces yielded 1,438 observed inner reloads, including 410 with
+unknown producers. Of those reloads, 115 had a single fresh private scratch
+producer with no recorded texture bindings, no interruption or second
+attachment, and a read at the next draw. The neighboring stages including
+that producer occupied 354.48 of 6,635.61 ms of recorded pass time in this
+diagnostic capture. Another 121 superficially similar cases had an extra
+attachment and failed that screen. None of 665 cover reloads passed.
+See `isolated_producers` in the replay. A hit is a reason to investigate
+indirect buffer dependencies and aliasing, never authority to move a draw.
+
+The lab now sets `IDROID_REQUIRE_HISTORY=1` to reject a gap in successive
+SurfaceFlinger snapshots. A pair must share a valid present and ready timestamp.
+This cannot certify continuity retrospectively for earlier captures.
