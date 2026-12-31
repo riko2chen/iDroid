@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Wed, 30 Dec 2026 19:29:48 -0800
+Subject: [PATCH] Runtime: trace texture dependencies in sampled passes
+
+Opt into bounded first-use and attachment hazard IDs with M2V_TRACE_PASSES=4:deps. Keep ordinary timing output unchanged and never use sampled bindings to decide whether to discard a load.
+
+Upstream-Status: Pending
+Signed-off-by: Riko <symeonchen@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/pass_trace.rs | 109 ++++++++++++++++--
+ .../src/render_encoder.rs                     |  22 ++++
+ 2 files changed, 121 insertions(+), 10 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
+index 38ba70a4c6f2669b2a36fc2e76dc3f9a29a57b00..2a1add21968a52e6e707a1c0f9fda49beaeb51c9 100644
+--- a/crates/metal2vulkan-runtime/src/pass_trace.rs
++++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
+@@ -4,6 +4,7 @@
+ //! interruption of that encoder. No extra submission, render-pass split or blocking readback.
+ use crate::device::Core;
+ use crate::pass::{DiscardMask, Pass, RenderPassDescriptor};
++use crate::texture::TextureObject;
+ use crate::{readback, times};
+ use ash::vk;
+ use std::fmt::Write;
+@@ -17,10 +18,16 @@ const MAX_SPANS: u32 = 256;
+ struct Span {
+     label: String,
+     interrupts: u32,
++    target: u32,
++    draws: u32,
++    fetches: u32,
++    uses: Vec<(u32, u32, char)>,
++    overflow: bool,
+ }
+ 
+ /// A private, bounded query pool. Dropped command buffers never lend out unwritten queries.
+ pub(crate) struct Trace {
++    dependencies: bool,
+     pool: vk::QueryPool,
+     recording: u64,
+     pub(crate) committed: u64,
+@@ -29,23 +36,25 @@ pub(crate) struct Trace {
+     truncated: bool,
+ }
+ 
+-fn sampled() -> bool {
+-    static STEP: OnceLock<usize> = OnceLock::new();
++fn sampling(value: &str) -> (usize, bool) {
++    let plain = value.strip_suffix(":deps");
++    (plain.unwrap_or(value).parse().unwrap_or(0), plain.is_some())
++}
++
++fn sampled() -> Option<bool> {
++    static STEP: OnceLock<(usize, bool)> = OnceLock::new();
+     static NEXT: AtomicUsize = AtomicUsize::new(0);
+-    let step = *STEP.get_or_init(|| {
++    let (step, dependencies) = *STEP.get_or_init(|| {
+         std::env::var("M2V_TRACE_PASSES")
+-            .ok()
+-            .and_then(|v| v.parse().ok())
+-            .unwrap_or(0)
++            .map(|v| sampling(&v))
++            .unwrap_or_default()
+     });
+-    step != 0 && NEXT.fetch_add(1, Ordering::Relaxed).is_multiple_of(step)
++    (step != 0 && NEXT.fetch_add(1, Ordering::Relaxed).is_multiple_of(step)).then_some(dependencies)
+ }
+ 
+ impl Trace {
+     pub(crate) fn sample(device: &ash::Device) -> Option<Box<Self>> {
+-        if !sampled() {
+-            return None;
+-        }
++        let dependencies = sampled()?;
+         let recording = times::host_time();
+         let info = vk::QueryPoolCreateInfo::default()
+             .query_type(vk::QueryType::TIMESTAMP)
+@@ -54,6 +63,7 @@ impl Trace {
+         let pool = unsafe { device.create_query_pool(&info, None) }.ok()?;
+         times::reset(device, pool, 0, MAX_SPANS * 2);
+         Some(Box::new(Self {
++            dependencies,
+             pool,
+             recording,
+             committed: 0,
+@@ -129,6 +139,34 @@ impl Trace {
+             }
+             label
+         });
++        if self.dependencies && self.open {
++            self.spans.last_mut().unwrap().target = pass
++                .colors
++                .first()
++                .and_then(Option::as_ref)
++                .map_or(0, |t| t.texture.hazard_id());
++        }
++    }
++
++    // Track only first potential use per access class. A binding is not proof
++    // that a shader invocation actually read a texel. Never use for scheduling.
++    pub(crate) fn draw_uses(&mut self, fetch: bool, uses: impl Iterator<Item = (u32, char)>) {
++        if !self.dependencies || !self.open {
++            return;
++        }
++        let span = self.spans.last_mut().unwrap();
++        span.draws += 1;
++        span.fetches += u32::from(fetch);
++        for (id, access) in uses {
++            if span.uses.iter().any(|&(i, _, a)| i == id && a == access) {
++                continue;
++            }
++            if span.uses.len() >= 128 {
++                span.overflow = true;
++                break;
++            }
++            span.uses.push((id, span.draws, access));
++        }
+     }
+ 
+     pub(crate) fn dispatch(
+@@ -206,6 +244,21 @@ impl Trace {
+                 line.push('?');
+             }
+         }
++        if self.dependencies {
++            for s in &self.spans {
++                let _ = write!(
++                    line,
++                    " dep={}:{}:{}:{}",
++                    s.target,
++                    s.draws,
++                    s.fetches,
++                    u8::from(s.overflow)
++                );
++                for (id, draw, access) in &s.uses {
++                    let _ = write!(line, ",{access}{id}.{draw}");
++                }
++            }
++        }
+         Some(line)
+     }
+ 
+@@ -232,6 +285,7 @@ impl Trace {
+ #[test]
+ fn completed_passes_do_not_need_calibration() {
+     let trace = Trace {
++        dependencies: false,
+         pool: vk::QueryPool::null(),
+         recording: 1,
+         committed: 2,
+@@ -239,10 +293,12 @@ fn completed_passes_do_not_need_calibration() {
+             Span {
+                 label: "R".into(),
+                 interrupts: 1,
++                ..Span::default()
+             },
+             Span {
+                 label: "C".into(),
+                 interrupts: 0,
++                ..Span::default()
+             },
+         ],
+         open: false,
+@@ -318,12 +374,14 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+     ];
+     for (mask, expected) in cases {
+         let mut trace = Trace {
++            dependencies: false,
+             pool: vk::QueryPool::null(),
+             recording: 0,
+             committed: 0,
+             spans: vec![Span {
+                 label: "R".into(),
+                 interrupts: 0,
++                ..Span::default()
+             }],
+             open: true,
+             truncated: false,
+@@ -332,3 +390,34 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+         assert_eq!(trace.spans[0].label, expected);
+     }
+ }
++
++#[test]
++fn dependency_sampling_is_opt_in() {
++    assert_eq!(sampling("4"), (4, false));
++    assert_eq!(sampling("4:deps"), (4, true));
++    assert_eq!(sampling("4:oops"), (0, false));
++    let mut trace = Trace {
++        dependencies: true,
++        pool: vk::QueryPool::null(),
++        recording: 1,
++        committed: 2,
++        spans: vec![Span {
++            label: "R".into(),
++            target: 5,
++            ..Span::default()
++        }],
++        open: true,
++        truncated: false,
++    };
++    trace.draw_uses(true, [(9, 'r')].into_iter());
++    trace.draw_uses(false, [(9, 'r'), (10, 'w')].into_iter());
++    trace.open = false;
++    assert!(trace
++        .line(Some(3), None, 100, |_| None)
++        .unwrap()
++        .ends_with(" dep=5:2:1:0,r9.1,w10.2"));
++    trace.open = true;
++    trace.draw_uses(false, (20..200).map(|id| (id, 'r')));
++    assert!(trace.spans[0].overflow);
++    assert_eq!(trace.spans[0].uses.len(), 128);
++}
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 3cae95ebbe410d3ae7acf7e55d7d0278cbf3371c..700971c4d4b644ac06c414c005fe4fc349888afb 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -5781,6 +5781,28 @@ impl RenderCommandEncoder {
+             return Err(Error::Refused(Refusal::MeshDraw));
+         }
+         let draws = &compiled.draws;
++        if let Some(trace) = self.building.as_deref_mut().and_then(|b| b.pass_trace()) {
++            let tables = &self.tables;
++            let bound = draws.textures.iter().filter_map(|&(table, slot, a)| {
++                let t = tables[table].texture(slot)?;
++                Some((
++                    t.hazard_id(),
++                    match (a.reads(), a.writes()) {
++                        (true, true) => 'b',
++                        (true, false) => 'r',
++                        _ => 'w',
++                    },
++                ))
++            });
++            let declared = self.declared.each.iter().filter_map(|(_, a, t, ..)| {
++                let t = t.as_ref()?;
++                Some((t.hazard_id(), if a.reads() { 'd' } else { 's' }))
++            });
++            trace.draw_uses(
++                !draws.fetched.is_empty() || !draws.in_place_colors.is_empty(),
++                bound.chain(declared),
++            );
++        }
+         let gap = |kind| Err(Error::Unsupported(Gap::Draw { kind }));
+         let patches = draws.patches;
+         // The kinds of draw an execution runs over each command: those of the buffer's the state

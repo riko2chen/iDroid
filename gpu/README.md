@@ -556,6 +556,21 @@ Metal load and store, then initial Vulkan load and store numbers. For example
 render encoder. Each interval includes preceding GPU stalls. A sample fits 256 intervals
 and reports truncation. Leave the variable unset for frame-rate comparisons.
 
+To trace possible texture dependencies separately, set
+`M2V_TRACE_PASSES=4:deps` and run
+`python3 gpu/perf/duo_dependencies.py 1688x1902 host.log`. Each span gets
+a trailing `dep=target:draws:fetches:overflow` entry followed by up to 128
+distinct texture hazard IDs and access classes with their first draw ordinal.
+Zero is a valid ID. The target is colour slot zero. Draws count recorded draw
+parts, fetches count parts with a fetch or in-place colour input. The analyzer
+follows bound reads (r) and read-writes (b) through intervening targets,
+excluding writes (w) and declarations (d and s). A shared ID may cover
+different mip levels or views. A chain shows a potential dependency, even
+when a shader branch skips the sample. Missing edges cannot prove independence
+because indirect resources, aliasing and non-render operations are not tracked.
+First-use and draw counts are medians. The window sums sampled intervals
+including intermediate work. Do not use this diagnostic to elide a load.
+
 For a Duo comparison, pass `--env` and `M2V_TRACE_PASSES=4` on separate
 lines in `files/duo/gpu-host.args` on both boots. Save the host log slice
 covering each identical drag as described above. Run

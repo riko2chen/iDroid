@@ -104,3 +104,4 @@ Runtime-cap-idle-pipeline-cache-checkpoint-threshold.patch
 Runtime-prune-unused-trailing-Memoryless-color-attac.patch
 Runtime-keep-XR10-alpha-while-pruning-trailing-unuse.patch
 Runtime-allow-scratch-discard-on-single-sample-XR10-.patch
+Runtime-trace-texture-dependencies-in-sampled-passes.patch
