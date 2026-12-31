@@ -569,7 +569,14 @@ The two durations are also reported as `pair-first` and `pair-reload`.
 For ordered calibrated timestamps the same buffer reports recording to
 commit (`pair-record`), commit to scheduled (`pair-submit`) and scheduled
 to GPU start (`pair-to-gpu`). The latter includes waits for earlier GPU
-work and dependencies. Do not assign a sampled buffer to a swap by
+work and dependencies. For a single boot with `M2V_TRACE_PASSES=1`,
+`queue-window` measures this wait for pairs scheduled after tracing began.
+`queue-covered` intersects each window with earlier GPU buffer intervals,
+counting overlapping regions once, earliest start first. `queue-prior-pair`
+is the portion attributed to buffers containing another XR10 pair, including
+other commands in those buffers. `queue-uncovered` is the remainder. Missing
+samples increase it, and covered time may include stalls. Compare the means
+on these matching windows, not sums of percentiles. Do not assign a sampled buffer to a swap by
 proximity alone. The slot counts exclude the separate alpha plane. An XR10 target in
 slot zero with just one extra plane can keep both planes while unused
 trailing Memoryless colours are removed. For a single-sample XR10

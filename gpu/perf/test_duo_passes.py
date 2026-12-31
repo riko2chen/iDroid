@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
-from duo_passes import analyze
+from duo_passes import analyze, queue_windows
 
 
 class PassTrace(unittest.TestCase):
+    def test_queue_clips_overlaps_and_skips_partial_windows(self):
+        # At 25 the previous pair covers 12..18, the other buffer
+        # covers 18..22 and no sampled interval covers 22..25.
+        rows = [(25, 33, 12, True), (15, 22, 8, False), (10, 18, 7, True),
+                (17, 19, 8, True), (27, 30, 26, True)]
+        self.assertEqual(list(queue_windows(rows)), [(13, 10, 6), (1, 1, 1)])
+
     def test_passes_are_not_command_buffers(self):
         header = 'm2v-passes start=15 ns=9500000 truncated=false recording=1 '
         draw = 'R1688x1902/0#5,RGB10A82PXR10,Private,Load+Store>0+0'
