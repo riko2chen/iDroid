@@ -156,6 +156,16 @@ def frame_intervals(host, present, lo, hi, long_ns, short_ns):
                               'matched_long_enqueue': enqueues}, long_presents)
 
 
+def input_window(present):
+    markers = [m.groups() for line in present if (m := INPUT.match(line))]
+    if [kind for kind, _ in markers] != ['start', 'end']:
+        raise ValueError('expected one ordered pair of input markers')
+    lo, hi = (int(at) for _, at in markers)
+    if not 0 < lo < hi:
+        raise ValueError('invalid input window')
+    return lo, hi
+
+
 def swipe_commands(present, lo, hi):
     marks = [(m[1], int(m[2])) for line in present if (m := SWIPE.match(line))]
     if [kind for kind, _ in marks] != ['begin', 'end'] * (len(marks) // 2):
@@ -165,6 +175,32 @@ def swipe_commands(present, lo, hi):
                    any(a >= b for a, b in zip(stamps, stamps[1:]))):
         raise ValueError('swipe command markers must increase inside the input window')
     return list(zip(stamps[::2], stamps[1::2]))
+
+
+def swipe_presentations(present):
+    """Count fresh SF buffers per command, including its startup and idle tail."""
+    lo, hi = input_window(present)
+    commands = swipe_commands(present, lo, hi)
+    snapshots = re.findall(r'\bcontinuous_snapshots (\d+)\b', '\n'.join(present))
+    if len(snapshots) != 1 or int(snapshots[0]) < 2 or not commands:
+        raise ValueError('require continuous snapshots and recorded swipes')
+    stamps = sorted(int(m[1]) for line in present if (m := duo_glass.SF.match(line)))
+    if len(set(stamps)) != len(stamps) or any(not lo <= t <= hi for t in stamps):
+        raise ValueError('duplicate or out-of-window presentation')
+    gaps, first, counts = [], [], []
+    for a, b in commands:
+        xs = stamps[bisect_left(stamps, a):bisect_left(stamps, b)]
+        counts.append(len(xs))
+        if xs:
+            first.append((xs[0] - a) / NS_PER_MS)
+        gaps.extend((y - x) / NS_PER_MS for x, y in zip(xs, xs[1:]))
+    duration = sum(b - a for a, b in commands)
+    # Never discard a stalled command from the FPS denominator.
+    tail = sorted(gaps, reverse=True)[:(len(gaps) + 99) // 100]
+    return dict(frames=counts, duration_ms=round(duration / NS_PER_MS, 3),
+                fps=round(1e9 * sum(counts) / duration, 2), gap_ms=quantiles(gaps),
+                low1=round(1000 * len(tail) / sum(tail), 2) if tail else None,
+                gaps_ge_50ms=sum(x >= 50 for x in gaps), first_ms=quantiles(first))
 
 
 def swipe_overlap(windows, commands, origin):
@@ -420,12 +456,7 @@ def analyze(host, kernel, present, panel, *, coverage='unknown', long_ms=50, sho
             all_swipes=False):
     if not 0 < short_ms < long_ms:
         raise ValueError('expected positive short-ms smaller than long-ms')
-    markers = [m.groups() for line in present if (m := INPUT.match(line))]
-    if [kind for kind, _ in markers] != ['start', 'end']:
-        raise ValueError('expected one ordered pair of input markers')
-    lo, hi = (int(at) for _, at in markers)
-    if not 0 < lo < hi:
-        raise ValueError('invalid input window')
+    lo, hi = input_window(present)
     display, canvas = PANELS[panel]
     cadence = guest_cadence(kernel, display)
     records, counts = parse_buffers(host, canvas)
@@ -480,9 +511,17 @@ def main():
     parser.add_argument('--panel', choices=PANELS, help='override panel inferred from episode directory name')
     parser.add_argument('--long-ms', type=int, default=50)
     parser.add_argument('--short-ms', type=int, default=12)
+    parser.add_argument('--present-only', action='store_true',
+                        help='score strict present.log swipe windows without guest or GPU tracing')
     args = parser.parse_args()
     results = {}
     for path in args.episodes:
+        if args.present_only:
+            try:
+                results[str(path)] = swipe_presentations((path / 'present.log').read_text().splitlines())
+            except ValueError as error:
+                parser.error(f'{path} {error}')
+            continue
         choices = [panel for panel in PANELS if panel in path.name.split('-')]
         panel = args.panel or (choices[0] if len(choices) == 1 else None)
         if panel is None:

@@ -3,7 +3,8 @@ import struct
 import unittest
 
 from ca_lab.tasks import HEADER
-from hl_producer import Coverage, analyze, guest_encoder_metrics, parse_buffers, swipe_commands, swipe_overlap
+from hl_producer import (Coverage, analyze, guest_encoder_metrics, parse_buffers,
+                         swipe_commands, swipe_overlap, swipe_presentations)
 
 
 def pass_row(recording, commit, scheduled, start, duration, retiring, *, canvas=True):
@@ -68,6 +69,25 @@ class ProducerTest(unittest.TestCase):
                                             'crosses_command_boundary': 2})
         with self.assertRaisesRegex(ValueError, 'alternating'):
             swipe_commands(['swipe_begin 5', 'swipe_end 20', 'swipe_begin 25'], 1, 40)
+
+    def test_strict_swipe_rate_counts_empty_commands_and_excludes_idle_gaps(self):
+        lines = ['input_start 1', 'input_end 500000000', '0.0 continuous_snapshots 3',
+                 'swipe_begin 10000000', 'swipe_end 110000000',
+                 'swipe_begin 200000000', 'swipe_end 300000000',
+                 'swipe_begin 350000000', 'swipe_end 450000000',
+                 'sf: ns=60000000', 'sf: ns=10000000', 'sf: ns=110000000',
+                 'sf: ns=170000000', 'sf: ns=360000000']
+        stats = swipe_presentations(lines)
+        self.assertEqual(stats['frames'], [2, 0, 1])
+        self.assertEqual(stats['fps'], 10)
+        self.assertEqual(stats['low1'], 20)
+        self.assertEqual(stats['gaps_ge_50ms'], 1)
+        self.assertEqual(stats['gap_ms']['n'], 1)
+        self.assertEqual(stats['first_ms']['n'], 2)
+        with self.assertRaisesRegex(ValueError, 'continuous'):
+            swipe_presentations(lines[:2] + lines[3:])
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            swipe_presentations(lines + lines[-1:])
 
     def test_joined_hitch_overlaps_follow_the_host_clock(self):
         host = frame(2, 160, 170, 168) + frame(1, 100, 110, 108) + frame(3, 170, 176, 176)
