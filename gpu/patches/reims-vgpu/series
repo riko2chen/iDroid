@@ -55,3 +55,4 @@ graphics-the-precompile-replay-s-marker-covers-its-l.patch
 guest-reclaim-idle-queue-buffers-on-region-exhaustio.patch
 Android-present-directly-via-AHardwareBuffer-and-SYN.patch
 cmdbuf-forward-used-color-attachment-mask-to-runtime.patch
+cmdbuf-intersect-each-draw-scissor-with-the-active-v.patch

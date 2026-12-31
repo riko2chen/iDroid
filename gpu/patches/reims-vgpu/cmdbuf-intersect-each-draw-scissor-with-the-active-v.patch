@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Wed, 30 Dec 2026 20:42:30 -0800
+Subject: [PATCH] cmdbuf: intersect each draw scissor with the active viewport
+ before union
+
+Upstream-Status: Pending
+Signed-off-by: Riko <symeonchen@gmail.com>
+---
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 35 ++++++++++++++++++-
+ .../reims-vgpu/src/graphics/decode/render.rs  | 26 ++++++++++++++
+ 2 files changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+index 2f3cd58d054bb32d451b67634e72a2c2d58cd33a..8d20cbe3e75e0d2ea04eb0ab07840d88f21bc4fe 100644
+--- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
++++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
+@@ -5345,6 +5345,7 @@ fn render_pass_hints(
+ ) -> RenderPassHints {
+     let mut scissor_valid = true;
+     let mut colors_valid = true;
++    let mut viewport = None;
+     let mut current_scissor: Option<Option<[u32; 4]>> = None;
+     let mut bounds: Option<[u32; 4]> = None;
+     let mut pipeline_fetches = false;
+@@ -5393,6 +5394,7 @@ fn render_pass_hints(
+             };
+         }
+         match render::classify_pass_op(tag, body) {
++            render::PassOp::Viewport(rect) => viewport = rect,
+             render::PassOp::SetScissor(rect) => current_scissor = Some(rect),
+             render::PassOp::SetPipeline(id) => {
+                 let (fetches, colors) = pipeline_info(id);
+@@ -5410,7 +5412,17 @@ fn render_pass_hints(
+                     }
+                 }
+                 if scissor_valid {
+-                    match current_scissor {
++                    // Combine per draw before taking the union. A later change
++                    // cannot retroactively restrict an earlier unbounded draw.
++                    let effective = match (current_scissor, viewport) {
++                        (None, Some(rect)) => Some(Some(rect)),
++                        (Some(Some([x, y, r, b])), Some([l, t, u, v])) => {
++                            let rect = [x.max(l), y.max(t), r.min(u), b.min(v)];
++                            Some((rect[0] < rect[2] && rect[1] < rect[3]).then_some(rect))
++                        }
++                        (rect, _) => rect,
++                    };
++                    match effective {
+                         None => scissor_valid = false,
+                         Some(None) => {}
+                         Some(Some([x0, y0, x1, y1])) => {
+@@ -18051,6 +18063,27 @@ mod tests {
+         };
+         let end = op(RGFX_OP_ENCODER_END, &[]);
+ 
++        use reims_vgpu_graphics::ops::render::{
++            RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_SET_VIEWPORTS, RgfxOpSetViewport,
++        };
++        let viewport = |x: f64| {
++            op(RGFX_OP_RENDER_SET_VIEWPORT, RgfxOpSetViewport {
++                origin_x_bits: x.to_bits(),
++                origin_y_bits: (-1.25f64).to_bits(),
++                width_bits: 20.5f64.to_bits(),
++                height_bits: 10.5f64.to_bits(),
++                znear_bits: 0.0f64.to_bits(),
++                zfar_bits: 1.0f64.to_bits(),
++            }.as_bytes())
++        };
++        let bounds = |ops: Vec<Vec<u8>>| render_scissor_bounds(&[ops.concat(), end.clone()].concat());
++        assert_eq!(bounds(vec![viewport(8.75), draw()]), Some([8, 0, 22, 10]));
++        assert_eq!(bounds(vec![scissor(12, 3, 100, 50), viewport(8.75), draw(),
++            viewport(50.0), draw()]), Some([12, 3, 59, 7]));
++        assert_eq!(bounds(vec![draw(), viewport(8.75), draw()]), None);
++        assert_eq!(bounds(vec![viewport(f64::NAN), draw()]), None);
++        assert_eq!(bounds(vec![viewport(8.75), op(RGFX_OP_RENDER_SET_VIEWPORTS, &[]), draw()]), None);
++
+         // Single explicit scissor + draw.
+         let single = [scissor(100, 200, 50, 60), draw(), end.clone()].concat();
+         assert_eq!(render_scissor_bounds(&single), Some([100, 200, 50, 60]));
+diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
+index 3f33706343e8422151003c8019e81c19dfa01fd7..ad19423c0b7f946ed4f94d229bd0115e494ceb9e 100644
+--- a/crates/reims-vgpu/src/graphics/decode/render.rs
++++ b/crates/reims-vgpu/src/graphics/decode/render.rs
+@@ -149,6 +149,8 @@ pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
+ pub(super) enum PassOp {
+     /// Sets the active scissor bounding box (`None` = empty scissor, `Some([x0, y0, x1, y1])`).
+     SetScissor(Option<[u32; 4]>),
++    /// Outward-rounded single viewport, cleared on array or unknown state.
++    Viewport(Option<[u32; 4]>),
+     /// Binds a render pipeline state by object ID.
+     SetPipeline(u64),
+     /// A rasterized draw clipped to the active scissor rectangle(s).
+@@ -176,6 +178,30 @@ pub(super) fn classify_pass_op(tag: u16, payload: &[u8]) -> PassOp {
+         (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
+     };
+     match tag {
++        RGFX_OP_RENDER_SET_VIEWPORT => {
++            let Ok((m, _)) = RgfxOpSetViewport::read_from_prefix(payload) else {
++                return PassOp::Unbounded;
++            };
++            // Match the scissor actually emitted by m2v's drawn_through.
++            // Bound writes only. Texture reads remain completely unrestricted.
++            let v = viewport(&m);
++            let (x, y) = (v.origin_x, v.origin_y);
++            let (r, b) = (x + v.width, y + v.height);
++            if ![x, y, r, b, v.znear, v.zfar].into_iter().all(f64::is_finite)
++                || r <= x || b <= y
++            {
++                return PassOp::Unbounded;
++            }
++            PassOp::Viewport(Some([
++                x.floor() as u32,
++                y.floor() as u32,
++                r.ceil() as u32,
++                b.ceil() as u32,
++            ]))
++        }
++        RGFX_OP_RENDER_SET_VIEWPORTS | RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED => {
++            PassOp::Viewport(None)
++        }
+         RGFX_OP_RENDER_SET_SCISSOR_RECT => {
+             let Ok((m, _)) = RgfxOpSetScissorRect::read_from_prefix(payload) else {
+                 return PassOp::Unbounded;
