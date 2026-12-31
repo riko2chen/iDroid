@@ -7,12 +7,12 @@ Subject: [PATCH] cmdbuf: intersect each draw scissor with the active viewport
 Upstream-Status: Pending
 Signed-off-by: Riko <symeonchen@gmail.com>
 ---
- .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 35 ++++++++++++++++++-
- .../reims-vgpu/src/graphics/decode/render.rs  | 26 ++++++++++++++
- 2 files changed, 60 insertions(+), 1 deletion(-)
+ .../reims-vgpu/src/graphics/decode/cmdbuf.rs  | 36 ++++++++++++++++++-
+ .../reims-vgpu/src/graphics/decode/render.rs  | 24 +++++++++++++
+ 2 files changed, 59 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 06148e0758101d6dd4c15f05c8d196c127e1eae0..7912acea56fea5c374873b810a0398098b4e16c2 100644
+index 06148e0758101d6dd4c15f05c8d196c127e1eae0..c90108984c9f8f87f576901a897a7e454f87d136 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 @@ -5613,6 +5613,7 @@ fn render_pass_hints(
@@ -50,15 +50,15 @@ index 06148e0758101d6dd4c15f05c8d196c127e1eae0..7912acea56fea5c374873b810a039809
                          None => scissor_valid = false,
                          Some(None) => {}
                          Some(Some([x0, y0, x1, y1])) => {
-@@ -19689,6 +19701,27 @@ pub(super) mod tests {
+@@ -19689,6 +19701,28 @@ pub(super) mod tests {
          };
          let end = op(RGFX_OP_ENCODER_END, &[]);
  
 +        use reims_vgpu_graphics::ops::render::{
-+            RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_SET_VIEWPORTS, RgfxOpSetViewport,
++            RGFX_OP_RENDER_SET_VIEWPORT, RGFX_OP_RENDER_SET_VIEWPORTS, RgfxOpViewport,
 +        };
 +        let viewport = |x: f64| {
-+            op(RGFX_OP_RENDER_SET_VIEWPORT, RgfxOpSetViewport {
++            op(RGFX_OP_RENDER_SET_VIEWPORT, RgfxOpViewport {
 +                origin_x_bits: x.to_bits(),
 +                origin_y_bits: (-1.25f64).to_bits(),
 +                width_bits: 20.5f64.to_bits(),
@@ -73,13 +73,14 @@ index 06148e0758101d6dd4c15f05c8d196c127e1eae0..7912acea56fea5c374873b810a039809
 +            viewport(50.0), draw()]), Some([12, 3, 59, 7]));
 +        assert_eq!(bounds(vec![draw(), viewport(8.75), draw()]), None);
 +        assert_eq!(bounds(vec![viewport(f64::NAN), draw()]), None);
++        assert_eq!(bounds(vec![viewport(8.75), op(RGFX_OP_RENDER_SET_VIEWPORT, &[]), draw()]), None);
 +        assert_eq!(bounds(vec![viewport(8.75), op(RGFX_OP_RENDER_SET_VIEWPORTS, &[]), draw()]), None);
 +
          // Single explicit scissor + draw.
          let single = [scissor(100, 200, 50, 60), draw(), end.clone()].concat();
          assert_eq!(render_scissor_bounds(&single), Some([100, 200, 50, 60]));
 diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
-index 2a51835e7adfd6476935575ccc79637a8e07ade1..5ad5830d7ffed0e505cb4adf5f023af1702fbe29 100644
+index 2a51835e7adfd6476935575ccc79637a8e07ade1..e32b62eab791087b377a159e0ad083e711b6c6fc 100644
 --- a/crates/reims-vgpu/src/graphics/decode/render.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/render.rs
 @@ -276,6 +276,8 @@ tailed! {
@@ -91,12 +92,12 @@ index 2a51835e7adfd6476935575ccc79637a8e07ade1..5ad5830d7ffed0e505cb4adf5f023af1
      /// Binds a render pipeline state by object ID.
      SetPipeline(u64),
      /// A rasterized draw clipped to the active scissor rectangle(s).
-@@ -303,6 +305,30 @@ pub(super) fn classify_pass_op(tag: u16, payload: &[u8]) -> PassOp {
+@@ -303,6 +305,28 @@ pub(super) fn classify_pass_op(tag: u16, payload: &[u8]) -> PassOp {
          (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
      };
      match tag {
 +        RGFX_OP_RENDER_SET_VIEWPORT => {
-+            let Ok((m, _)) = RgfxOpSetViewport::read_from_prefix(payload) else {
++            let Ok(m) = body::<RgfxOpViewport>(tag, payload) else {
 +                return PassOp::Unbounded;
 +            };
 +            // Match the scissor actually emitted by m2v's drawn_through.
@@ -116,9 +117,7 @@ index 2a51835e7adfd6476935575ccc79637a8e07ade1..5ad5830d7ffed0e505cb4adf5f023af1
 +                b.ceil() as u32,
 +            ]))
 +        }
-+        RGFX_OP_RENDER_SET_VIEWPORTS | RGFX_OP_RENDER_SET_VIEWPORT_TRANSFORM_ENABLED => {
-+            PassOp::Viewport(None)
-+        }
++        RGFX_OP_RENDER_SET_VIEWPORTS => PassOp::Viewport(None),
          RGFX_OP_RENDER_SET_SCISSOR_RECT => {
              let Ok(m) = body::<RgfxOpScissorRect>(tag, payload) else {
                  return PassOp::Unbounded;
