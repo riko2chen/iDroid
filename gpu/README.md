@@ -582,6 +582,27 @@ only one tile, with the first interval absorbing nearly the entire pass.
 Check against a direct-rendering run before attributing costs. Neither
 draw counts nor timestamp positions reveal sampled texel coordinates.
 
+For actual fragment shader coordinates, start a diagnostic boot with
+`M2V_TRACE_PASSES=63:uv=auto` and run
+`python3 gpu/perf/duo_uv.py home.log settings.log` on the GPU host logs.
+The probe rotates through XR10 draw parts 1, 7 and 9 and checks the first bound read of
+an earlier XR10 target in an eligible BGRA10XR or RGBA16Float pass. An explicit
+`:uv=9` selects XR10 draw part 9 alone. The report groups observed coordinate extrema
+per pipeline and sample instruction. `verified-xr10-source` requires an exact descriptor
+match to the earlier XR10 attachment, including its separate alpha plane when present.
+`output-scissor-box` gives the union of sampled draws' viewport and scissor intersections.
+The emitted coordinates precede hardware filtering and addressing. Omitted or unknown
+sites and unobserved draws leave the source footprint incomplete. Use uninstrumented
+boots for timing comparisons because the probe adds shader atomics.
+
+The observed intermediate passes can sample far beyond their output region. A local
+recompute path needs complete per-tile invalidation of the retained color and alpha,
+including changed bindings, shader inputs, and moved or removed layers. It also needs
+a conservative mapping through every intervening sample, including mip, addressing and
+filter support. Track destination validity per backing image and display generation.
+When any region or source dependency is unknown, render that pass in full. Keep the
+frame-wide render on layout or orientation changes until the new destination is valid.
+
 For a Duo comparison, pass `--env` and `M2V_TRACE_PASSES=4` on separate
 lines in `files/duo/gpu-host.args` on both boots. Save the host log slice
 covering each identical drag as described above. Run

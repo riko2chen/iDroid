@@ -1,0 +1,1336 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Wed, 30 Dec 2026 20:41:24 -0800
+Subject: [PATCH] Runtime: attribute sampled XR10 coordinates to live texture
+ planes
+
+Upstream-Status: Pending
+Signed-off-by: Riko <symeonchen@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/lib.rs        |   1 +
+ crates/metal2vulkan-runtime/src/pass_trace.rs | 122 ++-
+ crates/metal2vulkan-runtime/src/readback.rs   |  12 +
+ crates/metal2vulkan-runtime/src/render.rs     |  65 +-
+ .../src/render_encoder.rs                     |  89 ++
+ crates/metal2vulkan-runtime/src/ring.rs       |   9 +
+ .../src/tests/subgroup_sizes.rs               |   1 +
+ crates/metal2vulkan-runtime/src/uv_trace.rs   | 774 ++++++++++++++++++
+ 8 files changed, 1046 insertions(+), 27 deletions(-)
+ create mode 100644 crates/metal2vulkan-runtime/src/uv_trace.rs
+
+diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
+index 091419ddb6ccf1ee465700f5f15fc4cbfc430c59..a38d6e36aef19bbbd38881644ca807d48171d538 100644
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -90,6 +90,7 @@ mod tiled;
+ mod times;
+ mod unordered;
+ mod unseen;
++mod uv_trace;
+ mod visibility;
+ 
+ pub use arrays::{IndexClass, IndexGrant, ResourceId};
+diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
+index e5a0176ee0a3e76f0883b00d5355a6c7c4c928d7..451fb80732507d4c5275d2ff7baecc116640df36 100644
+--- a/crates/metal2vulkan-runtime/src/pass_trace.rs
++++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
+@@ -20,6 +20,7 @@ struct Span {
+     label: String,
+     interrupts: u32,
+     target: u32,
++    xr10: bool,
+     draws: u32,
+     fetches: u32,
+     uses: Vec<(u32, u32, char)>,
+@@ -28,6 +29,8 @@ struct Span {
+ 
+ /// A private, bounded query pool. Dropped command buffers never lend out unwritten queries.
+ pub(crate) struct Trace {
++    uv: Vec<crate::uv_trace::Sample>,
++    uv_target: Option<u32>,
+     batches: bool,
+     marks: Vec<(usize, u32)>,
+     dependencies: bool,
+@@ -39,32 +42,50 @@ pub(crate) struct Trace {
+     truncated: bool,
+ }
+ 
+-fn sampling(value: &str) -> (usize, bool, bool) {
+-    let batches = value.ends_with(":batch");
+-    let plain = value
+-        .strip_suffix(":deps")
+-        .or_else(|| value.strip_suffix(":batch"));
++fn sampling(value: &str) -> (usize, bool, bool, Option<u32>) {
++    let (step, suffix) = value.split_once(':').unwrap_or((value, ""));
++    let uv = suffix.strip_prefix("uv=").and_then(|position| {
++        if position == "auto" {
++            Some(0)
++        } else {
++            position.parse().ok().filter(|&n| n != 0)
++        }
++    });
++    if !matches!(suffix, "" | "deps" | "batch") && uv.is_none() {
++        return (0, false, false, None);
++    }
+     (
+-        plain.unwrap_or(value).parse().unwrap_or(0),
+-        plain.is_some(),
+-        batches,
++        step.parse().unwrap_or(0),
++        !suffix.is_empty(),
++        suffix == "batch",
++        uv,
+     )
+ }
+ 
+-fn sampled() -> Option<(bool, bool)> {
+-    static STEP: OnceLock<(usize, bool, bool)> = OnceLock::new();
+-    static NEXT: AtomicUsize = AtomicUsize::new(0);
+-    let (step, dependencies, batches) = *STEP.get_or_init(|| {
++fn config() -> (usize, bool, bool, Option<u32>) {
++    static CONFIG: OnceLock<(usize, bool, bool, Option<u32>)> = OnceLock::new();
++    *CONFIG.get_or_init(|| {
+         std::env::var("M2V_TRACE_PASSES")
+             .map(|v| sampling(&v))
+             .unwrap_or_default()
+-    });
++    })
++}
++
++pub(crate) fn uv_draw() -> Option<u32> {
++    let (step, _, _, uv) = config();
++    (step != 0).then_some(uv).flatten()
++}
++
++fn sampled() -> Option<(bool, bool)> {
++    static NEXT: AtomicUsize = AtomicUsize::new(0);
++    let (step, dependencies, batches, _) = config();
+     (step != 0 && NEXT.fetch_add(1, Ordering::Relaxed).is_multiple_of(step))
+         .then_some((dependencies, batches))
+ }
+ 
+ impl Trace {
+     pub(crate) fn sample(device: &ash::Device) -> Option<Box<Self>> {
++        static UV_ORDINAL: AtomicUsize = AtomicUsize::new(0);
+         let (dependencies, batches) = sampled()?;
+         let count = MAX_SPANS * 2 + if batches { MAX_MARKS } else { 0 };
+         let recording = times::host_time();
+@@ -75,6 +96,11 @@ impl Trace {
+         let pool = unsafe { device.create_query_pool(&info, None) }.ok()?;
+         times::reset(device, pool, 0, count);
+         Some(Box::new(Self {
++            uv: Vec::new(),
++            uv_target: uv_draw().map(|n| match n {
++                0 => [1, 7, 9][UV_ORDINAL.fetch_add(1, Ordering::Relaxed) % 3],
++                n => n,
++            }),
+             batches,
+             marks: Vec::new(),
+             dependencies,
+@@ -154,11 +180,12 @@ impl Trace {
+             label
+         });
+         if self.dependencies && self.open {
+-            self.spans.last_mut().unwrap().target = pass
+-                .colors
+-                .first()
+-                .and_then(Option::as_ref)
+-                .map_or(0, |t| t.texture.hazard_id());
++            if let Some(t) = pass.colors.first().and_then(Option::as_ref) {
++                let span = self.spans.last_mut().unwrap();
++                span.target = t.texture.hazard_id();
++                span.xr10 = t.texture.descriptor().pixel_format
++                    == metal2vulkan::metal::PixelFormat::RGB10A82PXR10;
++            }
+         }
+     }
+ 
+@@ -183,6 +210,43 @@ impl Trace {
+         }
+     }
+ 
++    pub(crate) fn uv_request(
++        &self,
++        sampled_fragment: impl Fn(u32) -> bool,
++    ) -> Option<crate::uv_trace::Request> {
++        if !self.open || self.uv.len() >= 4 {
++            return None;
++        }
++        let (span, earlier) = self.spans.split_last()?;
++        let source = if span.xr10 {
++            if Some(span.draws) != self.uv_target {
++                return None;
++            }
++            None
++        } else {
++            // Only the first draw in this pass bound to a prior XR10 render target. This is a
++            // potential source: multiple elements and branches can reach the same hazard ID.
++            let (producer, previous) = earlier.iter().enumerate().rev().find(|(_, prior)| {
++                prior.xr10
++                    && sampled_fragment(prior.target)
++                    && span.uses.iter().any(|&(id, draw, access)| {
++                        id == prior.target && draw == span.draws && matches!(access, 'r' | 'b')
++                    })
++            })?;
++            Some((producer, previous.target))
++        };
++        Some(crate::uv_trace::Request {
++            span: earlier.len(),
++            draw: span.draws,
++            target: span.target,
++            source,
++        })
++    }
++
++    pub(crate) fn uv_add(&mut self, sample: crate::uv_trace::Sample) {
++        self.uv.push(sample);
++    }
++
+     pub(crate) fn mark(&mut self, device: &ash::Device, command: vk::CommandBuffer) {
+         if !self.batches || !self.open || self.marks.len() >= MAX_MARKS as usize {
+             return;
+@@ -330,7 +394,7 @@ impl Trace {
+ 
+     /// Only successful completions pass a scheduling time. Never read failed or dropped work.
+     pub(crate) fn retire(
+-        self,
++        mut self,
+         core: &Core,
+         scheduled: Option<u64>,
+         gpu_times: Option<(u64, u64)>,
+@@ -342,6 +406,9 @@ impl Trace {
+             pair.map(|(a, b)| core.ticks.span(a, b))
+         }) {
+             self.batches_line(core, &mut line);
++            for sample in self.uv.drain(..) {
++                sample.line(&mut line);
++            }
+             let _ = writeln!(std::io::stderr().lock(), "{line}");
+         }
+         // SAFETY: only this recording used the pool. It has retired, or was never submitted.
+@@ -352,6 +419,8 @@ impl Trace {
+ #[test]
+ fn completed_passes_do_not_need_calibration() {
+     let trace = Trace {
++        uv: Vec::new(),
++        uv_target: None,
+         batches: false,
+         marks: Vec::new(),
+         dependencies: false,
+@@ -443,6 +512,8 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+     ];
+     for (mask, expected) in cases {
+         let mut trace = Trace {
++            uv: Vec::new(),
++            uv_target: None,
+             batches: false,
+             marks: Vec::new(),
+             dependencies: false,
+@@ -464,11 +535,16 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+ 
+ #[test]
+ fn dependency_sampling_is_opt_in() {
+-    assert_eq!(sampling("4"), (4, false, false));
+-    assert_eq!(sampling("4:deps"), (4, true, false));
+-    assert_eq!(sampling("4:batch"), (4, true, true));
+-    assert_eq!(sampling("4:oops"), (0, false, false));
++    assert_eq!(sampling("4"), (4, false, false, None));
++    assert_eq!(sampling("4:deps"), (4, true, false, None));
++    assert_eq!(sampling("4:batch"), (4, true, true, None));
++    assert_eq!(sampling("4:oops"), (0, false, false, None));
++    assert_eq!(sampling("8:uv=9"), (8, true, false, Some(9)));
++    assert_eq!(sampling("8:uv=0"), (0, false, false, None));
++    assert_eq!(sampling("63:uv=auto"), (63, true, false, Some(0)));
+     let mut trace = Trace {
++        uv: Vec::new(),
++        uv_target: None,
+         batches: false,
+         marks: Vec::new(),
+         dependencies: true,
+diff --git a/crates/metal2vulkan-runtime/src/readback.rs b/crates/metal2vulkan-runtime/src/readback.rs
+index 74d8533f21586d34e4d4e1b26fe5f722a49f9723..1b1093f63daf7442b79571057fbbfb9f2a300f82 100644
+--- a/crates/metal2vulkan-runtime/src/readback.rs
++++ b/crates/metal2vulkan-runtime/src/readback.rs
+@@ -86,3 +86,15 @@ pub(crate) unsafe fn texels(
+         };
+     }
+ }
++
++/// Copies a fixed-size UV diagnostic record after successful command buffer retirement.
++/// Bound: only diagnostic logging consumes the bytes. No value indexes memory or changes rendering.
++///
++/// # Safety
++///
++/// The caller keeps the coherent ring memory of `output.len()` bytes until the read returns,
++/// and the device's writes have ended and become visible to the host.
++pub(crate) unsafe fn diagnostic_bytes(start: *const u8, output: &mut [u8]) {
++    // SAFETY: by the caller; the independently allocated output does not overlap the ring.
++    unsafe { std::ptr::copy_nonoverlapping(start, output.as_mut_ptr(), output.len()) };
++}
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index 782a7b240a00dbacf9ebe5fec6b6941153ecb68a..c54be7f8d7e0c69c06a15e534787f83faabac4ab 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -1222,7 +1222,13 @@ impl Bare {
+         };
+         for &twin in twins {
+             for stage in &bare.stages {
+-                match stage_module(core, stage, (content.samples, mesh), twin) {
++                match stage_module(
++                    core,
++                    stage,
++                    (content.samples, mesh),
++                    twin,
++                    content.uv_offset(core, own),
++                ) {
+                     Ok(module) if twin => made.1.push(module),
+                     Ok(module) => made.0.push(module),
+                     Err(error) => {
+@@ -1506,6 +1512,7 @@ static CONTENT_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
+ 
+ /// One stage's shader module and what a `VkPipeline` of it takes.
+ pub(crate) struct Module {
++    pub(crate) uv: Option<Arc<crate::uv_trace::Sites>>,
+     pub(crate) module: vk::ShaderModule,
+     pub(crate) entry: CString,
+     pub(crate) stage: vk::ShaderStageFlags,
+@@ -3063,6 +3070,24 @@ struct Content {
+     mesh: Option<MeshThreads>,
+ }
+ 
++impl Content {
++    fn uv_offset(&self, core: &Core, draws: &Draws) -> Option<u32> {
++        use metal2vulkan::metal::PixelFormat as F;
++        let target = crate::pass_trace::uv_draw()?;
++        if self.indirect || self.mesh.is_some() || self.samples != 1 {
++            return None;
++        }
++        match self.colors[0] {
++            Some(F::RGB10A82PXR10) => {}
++            Some(F::BGRA10XR | F::RGBA16Float) if target == 0 => {}
++            _ => return None,
++        }
++        let offset = crate::uv_trace::offset(core);
++        (draws.push_len <= offset).then_some(offset)
++
++    }
++}
++
+ /// A blend implemented by the fragment function needs the value the previous fragment
+ /// stored at this pixel. Neither a shadow sampled between draws nor a bare pass suffices.
+ fn requires_ordered_input(pipeline: &RenderPipeline) -> bool {
+@@ -3337,7 +3362,13 @@ impl RenderCompiled {
+                     handles = Some(handles.unwrap_or(false) | h);
+                 }
+             }
+-            match stage_module(core, stage, (samples, mesh), false) {
++            match stage_module(
++                core,
++                stage,
++                (samples, mesh),
++                false,
++                content.uv_offset(core, &draws),
++            ) {
+                 Ok(module) => stages.push(module),
+                 Err(error) => {
+                     release(core, &stages);
+@@ -3353,7 +3384,13 @@ impl RenderCompiled {
+                 core.counters.count(Metric::WordContents);
+                 let mut twin = Vec::new();
+                 for stage in &pipeline.stages {
+-                    match stage_module(core, stage, (samples, mesh), true) {
++                    match stage_module(
++                        core,
++                        stage,
++                        (samples, mesh),
++                        true,
++                        content.uv_offset(core, &draws),
++                    ) {
+                         Ok(module) => twin.push(module),
+                         Err(error) => {
+                             release(core, &twin);
+@@ -3934,6 +3971,16 @@ impl RenderCompiled {
+         }
+     }
+ 
++    pub(crate) fn uv_sites(
++        &self,
++        inputs: bool,
++        words: bool,
++    ) -> Option<&Arc<crate::uv_trace::Sites>> {
++        self.stages_of(inputs, words)
++            .iter()
++            .find_map(|stage| stage.uv.as_ref())
++    }
++
+     /// Whether a draw with `tables` bound runs the words twin, and why: where a stage declares
+     /// `SpecKey::TexelBufferWords`, a texture buffer held as words bound at a texture buffer slot
+     /// a function declares, or, where one reaches a texture buffer through a handle, a live texture
+@@ -4657,6 +4704,7 @@ fn stage_module(
+     stage: &metal2vulkan::pipeline::StageModule,
+     (samples, mesh): (u32, Option<MeshThreads>),
+     words: bool,
++    uv_offset: Option<u32>,
+ ) -> Result<Module, Error> {
+     let [object, threads] = mesh.map_or([0; 2], |mesh| mesh.workgroups);
+     let mut values = Vec::new();
+@@ -4690,7 +4738,15 @@ fn stage_module(
+     };
+     let flags = vk::PipelineShaderStageCreateFlags::from_raw(stage.stage_flags.as_raw());
+     let kind = vk::ShaderStageFlags::from_raw(stage.stage.as_raw());
+-    let info = vk::ShaderModuleCreateInfo::default().code(&words);
++    let instrumented = uv_offset
++        .filter(|_| kind == vk::ShaderStageFlags::FRAGMENT)
++        .and_then(|offset| crate::uv_trace::instrument(&words, offset));
++    let info = vk::ShaderModuleCreateInfo::default().code(
++        instrumented
++            .as_ref()
++            .map_or(words.as_slice(), |(words, _)| words),
++    );
++
+     // SAFETY: the words are the translator's SPIR-V with its constants fixed, valid where the
+     // translator's are, for the features device creation enabled.
+     let module = unsafe { core.device.create_shader_module(&info, None) }
+@@ -4703,6 +4759,7 @@ fn stage_module(
+         let _ = std::fs::write(std::path::Path::new(&dir).join(name), bytes);
+     }
+     Ok(Module {
++        uv: instrumented.map(|(_, sites)| Arc::new(sites)),
+         module,
+         entry,
+         stage: kind,
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a..8b3e0573c6662fa59609e7a2347750bc17c2158e 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -6366,6 +6366,53 @@ impl RenderCommandEncoder {
+                 made
+             }
+         };
++        // The optional tail pointer is set on every instrumented draw, even when this command
++        // buffer is not sampled. An alternate pipeline selected by indirect parameters gets zero.
++        let uv_probe = if crate::pass_trace::uv_draw().is_some() {
++            let sites = compiled.uv_sites(own_inputs, words);
++            let alternate =
++                twin != vk::Pipeline::null() && compiled.uv_sites(own_inputs, true).is_some();
++            if (sites.is_some() || alternate) && twin != vk::Pipeline::null() {
++                Some(None)
++            } else {
++                sites.map(|sites| {
++                    let textures = || {
++                        draws.textures.iter().filter_map(|&(table, slot, access)| {
++                            if table != FRAGMENT || !access.reads() {
++                                return None;
++                            }
++                            self.tables[table]
++                                .texture(slot)
++                                .map(|t| (slot, t.hazard_id()))
++                        })
++                    };
++                    let request = building.pass_trace().and_then(|trace| {
++                        trace.uv_request(|id| textures().any(|(_, hazard)| hazard == id))
++                    });
++                    request.map(|req| {
++                        let bound = textures()
++                            .filter_map(|(slot, hazard)| {
++                                let t = self.tables[FRAGMENT].texture(slot)?;
++                                let d = t.descriptor();
++                                Some(crate::uv_trace::Bound {
++                                    slot,
++                                    hazard,
++                                    element: t.gpu_resource_id().index,
++                                    alternate: t.second_resource_id().index,
++                                    dimensions: [d.width, d.height],
++                                    xr10_alpha: d.pixel_format
++                                        == crate::PixelFormat::RGB10A82PXR10
++                                        && t.two_plane(),
++                                })
++                            })
++                            .collect();
++                        (req, Arc::clone(sites), bound, compiled.id)
++                    })
++                })
++            }
++        } else {
++            None
++        };
+         let discards = compiled.discards();
+         let writes_memory = draws.writes_memory;
+         // Only extend the split run past ordinary colour draws. Other draws (including
+@@ -6611,8 +6658,36 @@ impl RenderCommandEncoder {
+             && (commands
+                 || (self.pipeline.as_ref())
+                     .is_some_and(|state| state.inner.compiled.draws.reads_unbound));
++        let uv_region = if matches!(uv_probe, Some(Some(_))) {
++            self.drawn_over(self.viewport_count.into())
++        } else {
++            [[0; 2]; 2]
++        };
+         let building = (self.building.as_deref_mut())
+             .expect("an encoder holds its command buffer's recording until it ends");
++        let uv_address = uv_probe.map(|probe| {
++            if let Some((request, sites, bound, pipeline)) = probe {
++                if let Ok(slot) = building.reserve_ring(crate::uv_trace::BYTES) {
++                    // SAFETY: this range belongs to the recording and GPU execution has
++                    // not begun. The added shader writes within this site's fixed extrema slots.
++                    unsafe { slot.write(0, &crate::uv_trace::initial_bytes()) };
++                    let address = slot.placed.address;
++                    building.wrote_host();
++                    if let Some(trace) = building.pass_trace() {
++                        trace.uv_add(crate::uv_trace::Sample {
++                            request,
++                            sites,
++                            bound,
++                            region: uv_region,
++                            pipeline,
++                            slot,
++                        });
++                    }
++                    return address;
++                }
++            }
++            0
++        });
+         if unslotted {
+             building.count(Metric::UnslottedAttachmentReads);
+         }
+@@ -6917,6 +6992,15 @@ impl RenderCommandEncoder {
+             }
+             building.vertex_bound();
+             building.push_draw(core, command, &self.push);
++            if let Some(address) = uv_address {
++                device.cmd_push_constants(
++                    command,
++                    core.layout,
++                    PUSH_STAGES,
++                    crate::uv_trace::offset(core),
++                    &address.to_le_bytes(),
++                );
++            }
+             // A draw by bits: each of its draws after its tests, its reference and, past the
+             // first, whose bit is the one the push bytes hold, its bit.
+             let bit_draws = bits
+@@ -7078,6 +7162,11 @@ impl RenderCommandEncoder {
+                 }
+             }
+         }
++        if uv_address.is_some() {
++            // The tail write bypasses the normal push cache. A subsequent full-window shader
++            // must not inherit the diagnostic pointer when it expects its own push constants.
++            building.pushes_lost();
++        }
+         if let Some(trace) = building.pass_trace() {
+             trace.mark(&core.device, command);
+         }
+diff --git a/crates/metal2vulkan-runtime/src/ring.rs b/crates/metal2vulkan-runtime/src/ring.rs
+index 43ecb725ea625cbbe5d3d6118e48613aefacbe48..cefe837a28c4345dbf0e15bef877c82042fb0dbe 100644
+--- a/crates/metal2vulkan-runtime/src/ring.rs
++++ b/crates/metal2vulkan-runtime/src/ring.rs
+@@ -215,6 +215,15 @@ pub(crate) struct Reserved {
+ }
+ 
+ impl Reserved {
++    /// # Safety
++    ///
++    /// The recording has retired successfully and its end barrier reached the host.
++    pub(crate) unsafe fn read_diagnostic(&self, output: &mut [u8]) {
++        assert_eq!(self.len, output.len() as u64);
++        // SAFETY: `output` matches the retained range and the caller guarantees visibility.
++        unsafe { crate::readback::diagnostic_bytes(self.host.get().as_ptr(), output) };
++    }
++
+     /// Copies `bytes` into the reserved bytes from byte `at` of them.
+     ///
+     /// # Safety
+diff --git a/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs b/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
+index cbfcbea2b3350385460e5b76b7a90340937c69fb..079eb25b3798cc2e5e1dbe6361accc95e6ae626c 100644
+--- a/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
++++ b/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
+@@ -35,6 +35,7 @@ use std::ffi::CString;
+ #[test]
+ fn a_render_stage_is_made_at_the_subgroup_size_the_translator_pins() {
+     let module = |stage, subgroup_size| Module {
++        uv: None,
+         module: vk::ShaderModule::null(),
+         entry: CString::new("main").expect("an entry point"),
+         stage,
+diff --git a/crates/metal2vulkan-runtime/src/uv_trace.rs b/crates/metal2vulkan-runtime/src/uv_trace.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..057a7a4a879a71fdd57f8dfaabbb080efd695d43
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/uv_trace.rs
+@@ -0,0 +1,774 @@
++// SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later
++//! Debug-only coordinate bounds. The Vulkan fragment module performs its original sample, then
++//! reduces the coordinate into a command-buffer-owned ring range passed in unused push bytes.
++//! It never reads or replaces a sample result. Filtering and address modes are not observed.
++
++use crate::ring::Reserved;
++use std::collections::HashMap;
++use std::fmt::Write;
++
++const MAX_SITES: usize = 24;
++const WORDS: usize = 6;
++pub(crate) const BYTES: u64 = (MAX_SITES * WORDS * 4) as u64;
++
++// SPIR-V core opcodes used by the binary transform.
++const CAPABILITY: u16 = 17;
++const MEMORY_MODEL: u16 = 14;
++const ENTRY_POINT: u16 = 15;
++const TYPE_VOID: u16 = 19;
++const TYPE_BOOL: u16 = 20;
++const TYPE_INT: u16 = 21;
++const TYPE_FLOAT: u16 = 22;
++const TYPE_VECTOR: u16 = 23;
++const TYPE_IMAGE: u16 = 25;
++const TYPE_SAMPLED_IMAGE: u16 = 27;
++const TYPE_STRUCT: u16 = 30;
++const TYPE_POINTER: u16 = 32;
++const TYPE_FUNCTION: u16 = 33;
++const CONSTANT: u16 = 43;
++const FUNCTION: u16 = 54;
++const FUNCTION_PARAMETER: u16 = 55;
++const FUNCTION_END: u16 = 56;
++const FUNCTION_CALL: u16 = 57;
++const VARIABLE: u16 = 59;
++const LOAD: u16 = 61;
++const ACCESS_CHAIN: u16 = 65;
++const IN_BOUNDS_ACCESS_CHAIN: u16 = 66;
++const DECORATE: u16 = 71;
++const MEMBER_DECORATE: u16 = 72;
++const COMPOSITE_EXTRACT: u16 = 81;
++const COPY_OBJECT: u16 = 83;
++const SAMPLED_IMAGE: u16 = 86;
++const IMAGE_SAMPLE_IMPLICIT_LOD: u16 = 87;
++const IMAGE_SAMPLE_EXPLICIT_LOD: u16 = 88;
++const IMAGE_FETCH: u16 = 95;
++const IMAGE: u16 = 100;
++const CONVERT_U_TO_PTR: u16 = 120;
++const BITCAST: u16 = 124;
++const SELECT: u16 = 169;
++const I_NOT_EQUAL: u16 = 171;
++const U_LESS_THAN: u16 = 176;
++const BITWISE_XOR: u16 = 198;
++const NOT: u16 = 200;
++const ATOMIC_U_MIN: u16 = 237;
++const ATOMIC_U_MAX: u16 = 239;
++const SELECTION_MERGE: u16 = 247;
++const LABEL: u16 = 248;
++const BRANCH: u16 = 249;
++const BRANCH_CONDITIONAL: u16 = 250;
++const RETURN: u16 = 253;
++
++const PUSH_CONSTANT: u32 = 9;
++const PHYSICAL_STORAGE_BUFFER: u32 = 5349;
++const PHYSICAL_STORAGE_BUFFER_64: u32 = 5348;
++const PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
++const BLOCK: u32 = 2;
++const OFFSET: u32 = 35;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Kind {
++    Float,
++    Signed,
++    Unsigned,
++}
++
++impl Kind {
++    fn value(self, bits: u32) -> String {
++        match self {
++            Self::Float => {
++                let bits = if bits < 1 << 31 {
++                    !bits
++                } else {
++                    bits ^ (1 << 31)
++                };
++                format!("{}", f32::from_bits(bits))
++            }
++            Self::Signed => format!("{}", (bits ^ (1 << 31)) as i32),
++            Self::Unsigned => format!("{bits}"),
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(crate) struct Site {
++    op: u16,
++    kind: Kind,
++    mask: u32,
++    descriptor: Option<(u32, u32)>,
++}
++
++/// Metadata for the sites in one compiled fragment module.
++pub(crate) struct Sites {
++    pub(crate) by_site: Vec<Site>,
++    pub(crate) omitted: usize,
++}
++
++/// The sampled draw and its possible earlier XR10 source in the same command buffer.
++pub(crate) struct Request {
++    pub(crate) span: usize,
++    pub(crate) draw: u32,
++    pub(crate) target: u32,
++    pub(crate) source: Option<(usize, u32)>,
++}
++
++/// All values come from the draw's bound texture table. Indices refer to the normal sampled view
++/// and, where it exists, its alternate descriptor in the feedback layout.
++pub(crate) struct Bound {
++    pub(crate) slot: u32,
++    pub(crate) hazard: u32,
++    pub(crate) element: u32,
++    pub(crate) alternate: u32,
++    pub(crate) dimensions: [u32; 2],
++    pub(crate) xr10_alpha: bool,
++}
++
++pub(crate) struct Sample {
++    pub(crate) request: Request,
++    pub(crate) sites: std::sync::Arc<Sites>,
++    pub(crate) bound: Vec<Bound>,
++    pub(crate) region: [[u32; 2]; 2],
++    pub(crate) pipeline: u64,
++    pub(crate) slot: Reserved,
++}
++
++impl Sample {
++    pub(crate) fn line(self, line: &mut String) {
++        let Request {
++            span,
++            draw,
++            target,
++            source,
++        } = self.request;
++        let mut bytes = [0u8; BYTES as usize];
++        // SAFETY: this sample is read after successful GPU retirement and before the command
++        // buffer gives back its ring ranges. The segment's final barrier reaches the host.
++        unsafe { self.slot.read_diagnostic(&mut bytes) };
++        for (i, site) in self.sites.by_site.iter().enumerate() {
++            let bins = std::array::from_fn::<_, WORDS, _>(|bin| {
++                let at = (i * WORDS + bin) * 4;
++                u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
++            });
++            if bins[0] > bins[1] || bins[2] > bins[3] {
++                continue;
++            }
++            let _ = write!(
++                line,
++                " uv={}:{}:{}:{}:{}:{}:{:#x}:{}:{}:{}:{}",
++                span,
++                draw,
++                target,
++                self.pipeline,
++                i,
++                site.op,
++                site.mask,
++                site.kind.value(bins[0]),
++                site.kind.value(bins[1]),
++                site.kind.value(bins[2]),
++                site.kind.value(bins[3]),
++            );
++            if let Some((set, binding)) = site.descriptor.filter(|_| bins[4] <= bins[5]) {
++                let (first, last) = (bins[4], bins[5]);
++                let unique = (first == last && binding == 0 && first != 0 && matches!(set, 1 | 2))
++                    .then(|| {
++                        let mut found = self.bound.iter().filter(|b| match set {
++                            1 => b.element == first || b.alternate == first,
++                            // The XR10 alpha plane has the view's full extent at the same
++                            // element of set 2. Feedback-tail and other formats stay unknown.
++                            _ => b.xr10_alpha && b.element == first,
++                        });
++                        let matched = found.next()?;
++                        found
++                            .all(|b| {
++                                b.hazard == matched.hazard && b.dimensions == matched.dimensions
++                            })
++                            .then_some(matched)
++                    })
++                    .flatten();
++                let _ = write!(
++                    line,
++                    " uvdesc={span}:{draw}:{i}:{set}:{binding}:{first}:{last}"
++                );
++                if let Some(b) = unique {
++                    let [width, height] = b.dimensions;
++                    let _ = write!(
++                        line,
++                        " uvtexture={span}:{draw}:{i}:{}:{width}x{height}",
++                        b.hazard
++                    );
++                }
++            }
++        }
++        let [[x0, x1], [y0, y1]] = self.region;
++        let _ = write!(
++            line,
++            " uvdraw={}:{}:{}:{}-{}:{}-{}:{}",
++            span, draw, target, x0, x1, y0, y1, self.sites.omitted,
++        );
++        for b in self.bound {
++            let _ = write!(line, ",{}.{}", b.slot, b.hazard);
++        }
++        if let Some((producer, source)) = source {
++            let _ = write!(line, " uvsource={span}:{draw}:{producer}:{source}");
++        }
++    }
++}
++
++pub(crate) fn initial_bytes() -> [u8; BYTES as usize] {
++    // Min/max pairs for U, V and the descriptor element. Compare encoded extrema as uints.
++    std::array::from_fn(|i| if i / 4 % 2 == 0 { 0xff } else { 0 })
++}
++
++fn inst(out: &mut Vec<u32>, op: u16, args: &[u32]) {
++    out.push(((args.len() as u32 + 1) << 16) | u32::from(op));
++    out.extend_from_slice(args);
++}
++
++fn op(words: &[u32]) -> u16 {
++    words[0] as u16
++}
++
++fn split(mut words: &[u32]) -> Option<Vec<&[u32]>> {
++    let mut result = Vec::new();
++    while let Some(&head) = words.first() {
++        let len = (head >> 16) as usize;
++        if len == 0 || len > words.len() {
++            return None;
++        }
++        let (instruction, rest) = words.split_at(len);
++        result.push(instruction);
++        words = rest;
++    }
++    Some(result)
++}
++
++/// Follow only direct descriptor loads. A forwarded opaque image remains unattributed even
++/// though its executed coordinates can be recorded.
++fn descriptor(
++    mut image: u32,
++    definitions: &HashMap<u32, &[u32]>,
++    sets: &HashMap<u32, u32>,
++    bindings: &HashMap<u32, u32>,
++) -> Option<(u32, u32, Option<u32>)> {
++    for _ in 0..12 {
++        let w = definitions.get(&image)?;
++        match op(w) {
++            SAMPLED_IMAGE | IMAGE | COPY_OBJECT => image = *w.get(3)?,
++            LOAD => {
++                let ptr = *w.get(3)?;
++                let defining = definitions.get(&ptr)?;
++                let (variable, index) = match *defining {
++                    [_, _, _, variable, index]
++                        if matches!(op(defining), ACCESS_CHAIN | IN_BOUNDS_ACCESS_CHAIN) =>
++                    {
++                        (variable, Some(index))
++                    }
++                    [_, _, var, 0] if op(defining) == VARIABLE => (var, None),
++                    _ => return None,
++                };
++                return Some((
++                    *sets.get(&variable)?,
++                    *bindings.get(&variable)?,
++                    index.copied(),
++                ));
++            }
++            _ => return None,
++        }
++    }
++    None
++}
++
++/// Add a single diagnostic buffer pointer at the end of the device's push window. The caller
++/// verifies that the whole pipeline's ordinary push range ends at or before that address.
++pub(crate) fn instrument(words: &[u32], offset: u32) -> Option<(Vec<u32>, Sites)> {
++    // SPIR-V 1.5 has physical storage buffer addresses in core. The translator emits 1.5 or 1.6.
++    if words.len() < 5 || words[0] != 0x0723_0203 || words[1] < 0x0001_0500 || offset % 8 != 0 {
++        return None;
++    }
++    let source = split(&words[5..])?;
++    let first_type = source
++        .iter()
++        .position(|w| (TYPE_VOID..=TYPE_FUNCTION).contains(&op(w)))?;
++    let first_function = source.iter().position(|w| op(w) == FUNCTION)?;
++    let mm = source.iter().find(|w| op(w) == MEMORY_MODEL)?;
++    if mm.len() != 3 || !matches!(mm[1], 0 | PHYSICAL_STORAGE_BUFFER_64) {
++        return None;
++    }
++
++    let mut scalar = HashMap::new();
++    let mut vector = HashMap::new();
++    let mut images = HashMap::new();
++    let mut sampled = HashMap::new();
++    let mut kinds = HashMap::new();
++    let mut push = None;
++    let mut push_pointers = HashMap::new();
++    for w in &source[first_type..first_function] {
++        match w[1..] {
++            [ty, 32] if op(w) == TYPE_FLOAT => {
++                scalar.insert(ty, Kind::Float);
++            }
++            [ty, 32, signed] if op(w) == TYPE_INT => {
++                scalar.insert(
++                    ty,
++                    if signed == 0 {
++                        Kind::Unsigned
++                    } else {
++                        Kind::Signed
++                    },
++                );
++            }
++            [ty, component, 2] if op(w) == TYPE_VECTOR => {
++                vector.insert(ty, component);
++            }
++            [ty, _, 1, _, 0, 0, _, ..] if op(w) == TYPE_IMAGE => {
++                images.insert(ty, ty);
++            }
++            [ty, image] if op(w) == TYPE_SAMPLED_IMAGE => {
++                sampled.insert(ty, image);
++            }
++            [pointer, PUSH_CONSTANT, structure] if op(w) == TYPE_POINTER => {
++                push_pointers.insert(pointer, structure);
++            }
++            [ty, var, PUSH_CONSTANT] if op(w) == VARIABLE => {
++                if push.replace((ty, var)).is_some() {
++                    return None;
++                }
++            }
++            _ => {}
++        }
++    }
++    for (ty, component) in &vector {
++        if let Some(kind) = scalar.get(component) {
++            kinds.insert(*ty, (*component, *kind));
++        }
++    }
++    for (ty, image) in sampled {
++        if images.contains_key(&image) {
++            images.insert(ty, image);
++        }
++    }
++    let mut values = HashMap::new();
++    let mut defs = HashMap::new();
++    let mut integer_values = HashMap::new();
++    let mut descriptor_sets = HashMap::new();
++    let mut descriptor_bindings = HashMap::new();
++    for w in &source[..first_type] {
++        match w[1..] {
++            [target, 34, set] if op(w) == DECORATE => {
++                descriptor_sets.insert(target, set);
++            }
++            [target, 33, binding] if op(w) == DECORATE => {
++                descriptor_bindings.insert(target, binding);
++            }
++            _ => {}
++        }
++    }
++    for &w in &source[first_type..] {
++        if w.len() < 3 {
++            continue;
++        }
++        if kinds.contains_key(&w[1]) || images.contains_key(&w[1]) {
++            values.insert(w[2], w[1]);
++        }
++        if matches!(scalar.get(&w[1]), Some(Kind::Unsigned | Kind::Signed)) {
++            integer_values.insert(w[2], w[1]);
++        }
++        if matches!(
++            op(w),
++            LOAD | SAMPLED_IMAGE
++                | IMAGE
++                | COPY_OBJECT
++                | ACCESS_CHAIN
++                | IN_BOUNDS_ACCESS_CHAIN
++                | VARIABLE
++        ) {
++            defs.insert(w[2], w);
++        }
++    }
++
++    let mut sites = Sites {
++        by_site: Vec::new(),
++        omitted: 0,
++    };
++    let mut probes = HashMap::new();
++    for (i, w) in (source.iter().enumerate()).skip(first_function) {
++        let opcode = op(w);
++        if !matches!(opcode, 87..=99 | 305..=320) || matches!(opcode, 99 | 316) {
++            continue;
++        }
++        let eligible = match w[1..] {
++            [_, _, image, coord, ..] => {
++                let (kind, space) = (
++                    values.get(&coord).and_then(|ty| kinds.get(ty)),
++                    values.get(&image).and_then(|ty| images.get(ty)),
++                );
++                if let (Some(&(component, kind)), Some(_)) = (kind, space) {
++                    let supported = match opcode {
++                        IMAGE_SAMPLE_IMPLICIT_LOD | IMAGE_SAMPLE_EXPLICIT_LOD => {
++                            kind == Kind::Float
++                        }
++                        IMAGE_FETCH => kind != Kind::Float,
++                        _ => false,
++                    };
++                    supported.then_some((coord, component, kind, image))
++                } else {
++                    None
++                }
++            }
++            _ => None,
++        };
++        if let Some((coord, component, kind, image)) =
++            eligible.filter(|_| sites.by_site.len() < MAX_SITES)
++        {
++            let descriptor = descriptor(image, &defs, &descriptor_sets, &descriptor_bindings)
++                .filter(|(_, _, index)| {
++                    index.is_none_or(|index| integer_values.contains_key(&index))
++                });
++            probes.insert(i, (sites.by_site.len(), coord, component, kind, descriptor));
++            sites.by_site.push(Site {
++                op: opcode,
++                kind,
++                mask: w.get(5).copied().unwrap_or(0),
++                descriptor: descriptor.map(|(set, binding, _)| (set, binding)),
++            });
++        } else {
++            sites.omitted += 1;
++        }
++    }
++    if sites.by_site.is_empty() {
++        return None;
++    }
++
++    let mut next = words[3];
++    let mut id = || {
++        let result = next;
++        next += 1;
++        result
++    };
++    let mut pre_types = Vec::new();
++    let mut constants = Vec::new();
++    let mut types = Vec::new();
++    let mut decorations = Vec::new();
++    let mut unique_type = |opcode, args: &[u32]| {
++        source[first_type..first_function]
++            .iter()
++            .find(|w| op(w) == opcode && w.get(2..) == Some(args))
++            .map_or_else(
++                || {
++                    let ty = id();
++                    let mut ops = vec![ty];
++                    ops.extend_from_slice(args);
++                    inst(&mut pre_types, opcode, &ops);
++                    ty
++                },
++                |w| w[1],
++            )
++    };
++    let void = unique_type(TYPE_VOID, &[]);
++    let boolean = unique_type(TYPE_BOOL, &[]);
++    let uint = unique_type(TYPE_INT, &[32, 0]);
++    let address = unique_type(TYPE_INT, &[64, 0]);
++    let ptr_push = unique_type(TYPE_POINTER, &[PUSH_CONSTANT, address]);
++    let ptr_storage = unique_type(TYPE_POINTER, &[PHYSICAL_STORAGE_BUFFER, uint]);
++
++    let mut changed_struct = None;
++    let (push_var, member) = match push {
++        Some((ty, var)) => {
++            let structure = *push_pointers.get(&ty)?;
++            let declaration = source[first_type..first_function]
++                .iter()
++                .find(|w| op(w) == TYPE_STRUCT && w.get(1) == Some(&structure))?;
++            if source.iter().any(|w| {
++                op(w) == MEMBER_DECORATE
++                    && w.get(1) == Some(&structure)
++                    && w.get(3) == Some(&OFFSET)
++                    && w.get(4).is_none_or(|&at| at >= offset)
++            }) {
++                return None;
++            }
++            // Any pre-existing scalar type for the appended member must precede its use. If
++            // necessary its declaration is moved before the original type section below.
++            changed_struct = Some(structure);
++            let member = (declaration.len() - 2) as u32;
++            inst(
++                &mut decorations,
++                MEMBER_DECORATE,
++                &[structure, member, OFFSET, offset],
++            );
++            (var, member)
++        }
++        None => {
++            let structure = id();
++            let pointer = id();
++            let var = id();
++            inst(&mut decorations, DECORATE, &[structure, BLOCK]);
++            inst(
++                &mut decorations,
++                MEMBER_DECORATE,
++                &[structure, 0, OFFSET, offset],
++            );
++            inst(&mut types, TYPE_STRUCT, &[structure, address]);
++            inst(
++                &mut types,
++                TYPE_POINTER,
++                &[pointer, PUSH_CONSTANT, structure],
++            );
++            inst(&mut types, VARIABLE, &[pointer, var, PUSH_CONSTANT]);
++            (var, 0)
++        }
++    };
++    let signature = [void, address, uint, uint, address, uint];
++    let fn_type = source[first_type..first_function]
++        .iter()
++        .find(|w| op(w) == TYPE_FUNCTION && w.get(2..) == Some(&signature))
++        .map_or_else(
++            || {
++                let ty = id();
++                inst(
++                    &mut types,
++                    TYPE_FUNCTION,
++                    &[ty, void, address, uint, uint, address, uint],
++                );
++                ty
++            },
++            |w| w[1],
++        );
++    let push_member = id();
++    inst(&mut constants, CONSTANT, &[uint, push_member, member]);
++    let zero_address = id();
++    inst(&mut constants, CONSTANT, &[address, zero_address, 0, 0]);
++    let scope = id();
++    inst(
++        &mut constants,
++        CONSTANT,
++        &[uint, scope, if mm[2] == 3 { 5 } else { 1 }],
++    );
++    let relaxed = id();
++    inst(&mut constants, CONSTANT, &[uint, relaxed, 0]);
++    let absent = id();
++    inst(&mut constants, CONSTANT, &[uint, absent, u32::MAX]);
++    let sign = id();
++    inst(&mut constants, CONSTANT, &[uint, sign, 0x8000_0000]);
++    let coordinates = id();
++    let element = id();
++    let ptr = id();
++    let x = id();
++    let y = id();
++    let function = id();
++    let entry = id();
++    let non_null = id();
++    let write = id();
++    let done = id();
++
++    let mut slots = Vec::new();
++    // The helper takes the already offset address; each component uses a byte-address
++    // constant. Sites have separate records to avoid joining coordinates from different images.
++    for i in 0..sites.by_site.len() {
++        let offset = id();
++        inst(
++            &mut constants,
++            CONSTANT,
++            &[address, offset, (i * WORDS * 4) as u32, 0],
++        );
++        slots.push(offset);
++    }
++    let atomic_offsets: [u32; WORDS] = std::array::from_fn(|i| {
++        let offset = id();
++        inst(
++            &mut constants,
++            CONSTANT,
++            &[address, offset, (i * 4) as u32, 0],
++        );
++        offset
++    });
++    let mut out = words[..5].to_vec();
++    if !source
++        .iter()
++        .any(|w| op(w) == CAPABILITY && w.get(1) == Some(&11))
++    {
++        inst(&mut out, CAPABILITY, &[11]); // Int64
++    }
++    if !source
++        .iter()
++        .any(|w| op(w) == CAPABILITY && w.get(1) == Some(&PHYSICAL_STORAGE_BUFFER_ADDRESSES))
++    {
++        inst(&mut out, CAPABILITY, &[PHYSICAL_STORAGE_BUFFER_ADDRESSES]);
++    }
++    let source_address = source[first_type..first_function]
++        .iter()
++        .copied()
++        .find(|w| op(w) == TYPE_INT && w.get(1) == Some(&address));
++    for (i, w) in source.into_iter().enumerate() {
++        if i == first_type {
++            out.extend_from_slice(&decorations);
++            // Move an existing uint64 before the push struct when adding a member. It has
++            // no dependencies. Pointer types themselves refer to declarations below.
++            if changed_struct.is_some() {
++                if let Some(declaration) = source_address {
++                    out.extend_from_slice(declaration);
++                }
++            }
++            for d in split(&pre_types)? {
++                if op(d) != TYPE_POINTER {
++                    out.extend_from_slice(d);
++                }
++            }
++        }
++        if i == first_function {
++            for d in split(&pre_types)? {
++                if op(d) == TYPE_POINTER {
++                    out.extend_from_slice(d);
++                }
++            }
++            out.extend_from_slice(&types);
++            out.extend_from_slice(&constants);
++        }
++        match op(w) {
++            MEMORY_MODEL => inst(&mut out, MEMORY_MODEL, &[PHYSICAL_STORAGE_BUFFER_64, w[2]]),
++            ENTRY_POINT if w.get(1) == Some(&4) => {
++                let name = w.get(3..)?;
++                let end = name.iter().position(|w| w.to_le_bytes().contains(&0))?;
++                if name[end + 1..].contains(&push_var) {
++                    out.extend_from_slice(w);
++                } else {
++                    let mut operands = w[1..].to_vec();
++                    operands.push(push_var);
++                    inst(&mut out, ENTRY_POINT, &operands);
++                }
++            }
++            TYPE_INT if changed_struct.is_some() && w[1] == address => {
++                // Already emitted before the original type section.
++            }
++            TYPE_STRUCT if changed_struct == w.get(1).copied() => {
++                let mut operands = w[1..].to_vec();
++                operands.push(address);
++                inst(&mut out, TYPE_STRUCT, &operands);
++            }
++            _ => out.extend_from_slice(w),
++        }
++        if let Some(&(site, coordinate, component, kind, descriptor)) = probes.get(&i) {
++            let push_pointer = id();
++            let pointer = id();
++            inst(
++                &mut out,
++                ACCESS_CHAIN,
++                &[ptr_push, push_pointer, push_var, push_member],
++            );
++            inst(&mut out, LOAD, &[address, pointer, push_pointer]);
++            let mut encoded = [0; 2];
++            for (axis, encoded) in encoded.iter_mut().enumerate() {
++                let component_id = id();
++                inst(
++                    &mut out,
++                    COMPOSITE_EXTRACT,
++                    &[component, component_id, coordinate, axis as u32],
++                );
++                let raw = if kind == Kind::Unsigned {
++                    component_id
++                } else {
++                    let bits = id();
++                    inst(&mut out, BITCAST, &[uint, bits, component_id]);
++                    bits
++                };
++                *encoded = if kind == Kind::Unsigned {
++                    raw
++                } else {
++                    let positive = id();
++                    inst(&mut out, BITWISE_XOR, &[uint, positive, raw, sign]);
++                    if kind == Kind::Signed {
++                        positive
++                    } else {
++                        let sign_clear = id();
++                        let negative = id();
++                        let ordered = id();
++                        inst(&mut out, U_LESS_THAN, &[boolean, sign_clear, raw, sign]);
++                        inst(&mut out, NOT, &[uint, negative, raw]);
++                        inst(
++                            &mut out,
++                            SELECT,
++                            &[uint, ordered, sign_clear, positive, negative],
++                        );
++                        ordered
++                    }
++                };
++            }
++            let element = match descriptor {
++                Some((_, _, Some(index))) if integer_values[&index] == uint => index,
++                Some((_, _, Some(index))) => {
++                    let element = id();
++                    inst(&mut out, BITCAST, &[uint, element, index]);
++                    element
++                }
++                Some((_, _, None)) => relaxed, // Single descriptor, element zero.
++                None => absent,
++            };
++            let unused = id();
++            // Any shared slot is a constant address offset, converted only inside the helper
++            // after it checks the base is nonzero. Zero disables tracing for this draw.
++            inst(
++                &mut out,
++                FUNCTION_CALL,
++                &[
++                    void,
++                    unused,
++                    function,
++                    pointer,
++                    encoded[0],
++                    encoded[1],
++                    slots[site],
++                    element,
++                ],
++            );
++        }
++    }
++    inst(&mut out, FUNCTION, &[void, function, 0, fn_type]);
++    inst(&mut out, FUNCTION_PARAMETER, &[address, ptr]);
++    inst(&mut out, FUNCTION_PARAMETER, &[uint, x]);
++    inst(&mut out, FUNCTION_PARAMETER, &[uint, y]);
++    inst(&mut out, FUNCTION_PARAMETER, &[address, coordinates]);
++    inst(&mut out, FUNCTION_PARAMETER, &[uint, element]);
++    inst(&mut out, LABEL, &[entry]);
++    inst(
++        &mut out,
++        I_NOT_EQUAL,
++        &[boolean, non_null, ptr, zero_address],
++    );
++    inst(&mut out, SELECTION_MERGE, &[done, 0]);
++    inst(&mut out, BRANCH_CONDITIONAL, &[non_null, write, done]);
++    inst(&mut out, LABEL, &[write]);
++    let site_address = id();
++    inst(&mut out, 128, &[address, site_address, ptr, coordinates]); // OpIAdd
++    for (i, offset) in atomic_offsets.into_iter().enumerate() {
++        let field = id();
++        let pointer = id();
++        let unused = id();
++        inst(&mut out, 128, &[address, field, site_address, offset]); // OpIAdd
++        inst(&mut out, CONVERT_U_TO_PTR, &[ptr_storage, pointer, field]);
++        inst(
++            &mut out,
++            if i % 2 == 0 {
++                ATOMIC_U_MIN
++            } else {
++                ATOMIC_U_MAX
++            },
++            &[
++                uint,
++                unused,
++                pointer,
++                scope,
++                relaxed,
++                [x, x, y, y, element, element][i],
++            ],
++        );
++    }
++    inst(&mut out, BRANCH, &[done]);
++    inst(&mut out, LABEL, &[done]);
++    inst(&mut out, RETURN, &[]);
++    inst(&mut out, FUNCTION_END, &[]);
++    out[3] = next;
++    Some((out, sites))
++}
++
++/// Last naturally aligned 64-bit word of the device's existing push range.
++pub(crate) fn offset(core: &crate::device::Core) -> u32 {
++    (core.translator.profile().push_window() - 8) & !7
++}
