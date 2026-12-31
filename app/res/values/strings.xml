@@ -344,6 +344,7 @@
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC On + Flag Hint</string>
     <string name="settings_turnip_ubwc">UBWC On</string>
+    <string name="settings_turnip_gmem">Force GMEM (Experimental, No UBWC)</string>
     <string name="settings_turnip_sysmem">Sysmem Fallback</string>
     <string name="settings_performance">Performance overlay</string>
     <string name="settings_performance_detail">Delivered frame rate, screen refresh and guest target</string>

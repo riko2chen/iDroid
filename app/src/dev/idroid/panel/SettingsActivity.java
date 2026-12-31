@@ -1166,7 +1166,7 @@ public final class SettingsActivity extends Activity {
                         "turnip vulkan gpu renderer ubwc sysmem 显卡 渲染 安全模式 "
                                 + searchTranslations(R.string.settings_turnip_safe,
                                         R.string.settings_turnip_ubwc_hint, R.string.settings_turnip_ubwc,
-                                        R.string.settings_turnip_sysmem),
+                                        R.string.settings_turnip_sysmem, R.string.settings_turnip_gmem),
                         Page.DISPLAY, R.drawable.ic_ui_home_display, indigo);
                 String turnipTitle = getString(R.string.settings_turnip_mode);
                 for (Gpu.TurnipMode mode : Gpu.TurnipMode.values()) {

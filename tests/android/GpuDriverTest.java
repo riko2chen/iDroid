@@ -128,6 +128,7 @@ public class GpuDriverTest {
             case UBWC_HINT: return Arrays.asList("--env", "TU_DEBUG=",
                     "--env", "FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1");
             case UBWC: return Arrays.asList("--env", "TU_DEBUG=");
+            case GMEM: return Arrays.asList("--env", "TU_DEBUG=gmem,noubwc");
             case SYSMEM: return Arrays.asList("--env", "TU_DEBUG=sysmem,noubwc");
             default: throw new AssertionError("unrecognized Turnip policy: " + mode);
         }
