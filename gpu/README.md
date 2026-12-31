@@ -470,6 +470,24 @@ These are elapsed times including waits. Use SurfaceFlinger separately for
 actual presentation intervals. For a reader control set `--env` and
 `IDROID_PRESENT_RING=0` on separate lines in the host arguments.
 
+To match a single Home Screen drag run to actual presentations, boot with
+`--trace-frames` and run `gpu/perf/duo-glass.sh duo-inner 420` or
+`gpu/perf/duo-glass.sh duo-cover-gpu 420`. Keep the same panel and process
+throughout. The script uses the app PID for logcat, samples SurfaceFlinger
+during each drag and reads the new host log entries. The summary distinguishes
+listener skips from transactions with no latch timestamp. Missing callbacks,
+uncertain swap attribution and log rotation can leave other frames untimed.
+`matched` counts distinct fence timestamps also seen by SurfaceFlinger.
+`skips` gives the skipped and observed listener counts.
+
+All intervals are in ms. `total` spans swap enqueue to presentation,
+`latency` host send to presentation, `transit` send to the later of submission
+and acquire fence signal, and `apply` listener processing after pacing.
+Rate groups use the last reported display rate at send. They exclude unknown
+initial rates and gaps across mode changes. The rate can change again before
+presentation. Use the whole-run SurfaceFlinger result with tracing off to
+compare builds. Tracing adds logging and acquire fence measurements.
+
 On the dual relay at 120 Hz, an evented inner GPU swap behind another
 inner swap can delay the producer's return until only one swap is queued.
 This wait is bounded to two periods. It leaves the consumer free to run,

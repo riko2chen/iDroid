@@ -59,6 +59,7 @@ END {
     for (ready in first) {
         shown = first[ready]
         if (shown <= cutoff || seen[shown]++) continue
+        if (ENVIRON["IDROID_TRACE_GLASS"] == "1") print "sf: ns=" shown
         i = ++count
         while (i > 1 && times[i-1] > shown) { times[i] = times[i-1]; i-- }
         times[i] = shown

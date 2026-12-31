@@ -10,7 +10,7 @@ SCRIPT = Path(__file__).with_name("app-drag.sh")
 
 
 class AppDragTest(unittest.TestCase):
-    def measure(self, after, before="", layer="iDroid panel#42", mode="home", duration=None):
+    def measure(self, after, before="", layer="iDroid panel#42", mode="home", duration=None, trace=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             # Run the device heredoc locally. The first swipe changes the snapshot.
@@ -41,7 +41,8 @@ fi""",
                 command.chmod(0o755)
             (root / "before").write_text(before)
             (root / "after").write_text(after)
-            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LAYER=layer, LC_ALL="C")
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LAYER=layer, LC_ALL="C",
+                       IDROID_TRACE_GLASS="1" if trace else "0")
             args = ["bash", str(SCRIPT.resolve()), mode]
             if duration is not None:
                 args.append(str(duration))
@@ -56,6 +57,14 @@ fi""",
         for duration in (420, 1350):
             self.measure("1 20000000 19000000\n1 30000000 29000000\n",
                          mode="duo-cover-gpu", duration=duration)
+
+    def test_trace_emits_distinct_new_presentations_with_full_precision(self):
+        output = self.measure("""1 64000000000001 61000000000002
+1 64000008333334 61000000000002
+1 64000016666667 61000016666666
+""", before="1 63000000000000 62000000000000\n", trace=True)
+        self.assertEqual(sorted(line for line in output.splitlines() if line.startswith("sf:")),
+                         ["sf: ns=64000000000001", "sf: ns=64000016666667"])
 
     def test_repeated_buffer(self):
         output = self.measure("""1 20000000 19000000

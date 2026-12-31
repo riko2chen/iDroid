@@ -3963,6 +3963,7 @@ class Host {
       return kIOReturnUnsupported;
     // Before the device has the present: its frame may come to the image reader at once, and
     // while the layer is hidden that drops it.
+    if (frame) frame->swap = swap;
     display_out_->note_presented(swap, not_before_ns);
     const uint64_t seqno = stage.posted(post_present(surface, signal));
     auto pending = copies_.emplace(seqno, CopyState::kPending).first;
@@ -4559,7 +4560,7 @@ int main(int argc, char** argv) {
   threads::install();
   start_binder_pool();
   static Host host;
-  static DisplayOut display(say);
+  static DisplayOut display(say, g_trace_frames);
   host.set_present_drawn_ms(present_wait_ms);
   if (relay && !display.start(mode_width, mode_height, relay)) relay = nullptr;
   if (!host.start(relay ? &display : nullptr, surface_ram_mib << 20)) return 1;

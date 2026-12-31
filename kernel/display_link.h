@@ -89,6 +89,7 @@ enum {
   kDisplayGlassTime = 1u << 2,
   kDisplayTimeline = 1u << 3,  // ask for Android deadline feedback with IDPT
   kDisplayMeasure = 1u << 4,   // ask for buffer readiness even without a timeline
+  kDisplayTrace = 1u << 5,     // log panel delivery for --trace-frames
   kDisplayReleaseFence = 1u << 0,
   kDisplayShowingHidden = 1u << 0,    // of 'IDSH''s last word, as the two after it
   kDisplayTellsGlassTimes = 1u << 1,

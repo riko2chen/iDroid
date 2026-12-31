@@ -54,7 +54,7 @@
 class DisplayOut {
  public:
   // `say` writes a line of the host's log.
-  explicit DisplayOut(void (*say)(const char* fmt, ...)) : say_(say) {}
+  explicit DisplayOut(void (*say)(const char* fmt, ...), bool trace = false) : say_(say), trace_(trace) {}
 
   bool start(uint32_t width, uint32_t height, const std::string& relay) {
     width_ = width, height_ = height, relay_ = relay;
@@ -423,6 +423,7 @@ class DisplayOut {
     // swaps are told of in their frames' order (swap_images.hpp, FrameSwaps); the time it gives
     // is the swap's only where the image is its present's for certain.
     const bool awaited = swap && tells_glass_times_;
+    const bool measure = awaited && sure && (trace_ || (feedback_ & idroid::gpulink::kTransit));
     uint64_t sent_ns = 0;
     // The frame's time goes ahead of it, to an app that keeps frames to their times.
     if (ok && not_before_ns && paces_frames_) {
@@ -435,7 +436,7 @@ class DisplayOut {
                          (fence >= 0 ? kDisplayAcquireFence : 0u) |
                              (release_fences_ ? kDisplayReleaseFences : 0u) | (awaited ? kDisplayGlassTime : 0u) |
                              (awaited && sure && (feedback_ & idroid::gpulink::kTimeline) ? kDisplayTimeline : 0u) |
-                             (awaited && sure && (feedback_ & idroid::gpulink::kTransit) ? kDisplayMeasure : 0u)};
+                             (trace_ ? kDisplayTrace : 0u) | (measure ? kDisplayMeasure : 0u)};
       iovec iov = {&p, sizeof p};
       msghdr msg = {};
       msg.msg_iov = &iov;
@@ -450,7 +451,7 @@ class DisplayOut {
         cm->cmsg_len = CMSG_LEN(sizeof(int));
         memcpy(CMSG_DATA(cm), &fence, sizeof(int));
       }
-      if (awaited && sure && (feedback_ & idroid::gpulink::kTransit)) sent_ns = mono_ns();
+      if (measure) sent_ns = mono_ns();
       ok = sendmsg(link_, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
     }
     if (!ok) {
@@ -476,6 +477,7 @@ class DisplayOut {
   }
 
   void record_sent_frame_locked(uint32_t seq, uint32_t swap, bool awaited, bool sure, uint64_t sent_ns) {
+    if (trace_) say_("delivery: seq=%u swap=%u sent=%llu", seq, swap, (unsigned long long)sent_ns);
     // The swap is told of once the app says its frame is on the glass, in the frames' order:
     // with the screen's time where the image is its present's for certain, and with none where
     // it is not. Where the app does not say, at once and with no time.
@@ -750,9 +752,13 @@ class DisplayOut {
             uint64_t sent = 0;
             if (const uint32_t swap = frame_swaps_.on_glass(p.a, &timed, &sent)) {
               const uint64_t glass = timed ? (static_cast<uint64_t>(p.c) << 32 | p.b) : 0;
+              if (trace_) say_("glass: seq=%u swap=%u ns=%llu lead=%u ready_age=%llu", p.a, swap,
+                               (unsigned long long)glass, p.d, (unsigned long long)ready_age);
               const uint64_t age = sent && glass > sent && glass - sent <= UINT32_MAX ? glass - sent : 0;
               const uint64_t transit = ready_age && ready_age < age ? age - ready_age : 0;
-              if (timed) shown_locked({swap, glass, p.d, budget, (age << 32) | transit});
+              // Profiling alone must not enable the guest's transit controller.
+              const auto work = (feedback_ & idroid::gpulink::kTransit) ? (age << 32) | transit : 0;
+              if (timed) shown_locked({swap, glass, p.d, budget, work});
               else shown_locked({swap, 0, 0});
             }
           } else if (p.magic == kDisplayShowing) {
@@ -844,6 +850,7 @@ class DisplayOut {
   }
 
   void (*say_)(const char* fmt, ...);
+  const bool trace_;
   uint32_t width_ = 0, height_ = 0;
   std::string relay_;
   bool panvk_ = false;

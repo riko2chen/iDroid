@@ -684,6 +684,7 @@ struct Shown {
   int replaced;
   uint32_t seq;
   struct Timing timing;
+  int trace;
   int timed;            // the host asks when frame `seq` is on the glass
   struct Layer* layer;  // held
 };
@@ -698,6 +699,7 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
     // A frame SurfaceFlinger never took (a later one replaced it first) has no latch time,
     // and was never on the glass.
     const int64_t latch_ns = ASurfaceTransactionStats_getLatchTime(stats);
+    if (shown->trace && latch_ns <= 0) LOGI("display-unlatched: seq=%u", shown->seq);
     const int fence = ASurfaceTransactionStats_getPresentFenceFd(stats);
     if (latch_ns > 0) glass_wait(shown->generation, shown->seq, latch_ns, fence, shown->timing);
     else {
@@ -1010,6 +1012,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
           shown->seq = seq;
           shown->timing = timing;
           shown->timed = timed;
+          shown->trace = flags & kDisplayTrace;
           shown->layer = g_layer;
           ++g_layer->holds;
           ASurfaceTransaction_setOnComplete(t, shown, on_complete);
@@ -1024,6 +1027,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
       shown->replaced_seq = g_on_screen_seq;
       shown->seq = seq;
       shown->timed = timed;
+      shown->trace = flags & kDisplayTrace;
       shown->layer = g_layer;
       ++g_layer->holds;
       ASurfaceTransaction_setOnComplete(t, shown, on_complete);
@@ -1175,6 +1179,9 @@ static void serve(int fd) {
         pthread_mutex_unlock(&g_lock);
         release_frame(generation, p.c, fence, (p.d & kDisplayReleaseFences) != 0);
       }
+      if (p.d & kDisplayTrace)
+        LOGI("display-trace: seq=%u start=%lld end=%lld skip=%d had=%d", p.c, (long long)t0,
+             (long long)mono_ns(), skip, had_frame);
       // ADPF, every call of it made here on the listener: it created the session, it retargets
       // the panel's rate, and it reports the work this frame took (the copy's apply, or the
       // release handed off). Android 13's updateTargetWorkDuration clears the same sample
