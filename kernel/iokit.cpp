@@ -5039,9 +5039,16 @@ int hid_node_of(uint32_t page, uint32_t usage);
 // orientation, the way up the phone is held (UIDeviceOrientation, 1 portrait to 4).
 uint8_t g_state_hinge, g_state_orientation = 1;
 
-// Sends the device state: the device's orientation as all three of A, A0 and A1 (the cover's
-// and the inner panel's, each as the device is held: the inner panel shows its wide layout
-// with the device upright, as the phone is held open like a book), and the hinge's state.
+// An aligned foldable shows both pictures upright at the same time. During a handoff
+// both scenes can be foreground. A follows the active panel, but A0 and A1 must each
+// keep their own mounting offset even when the other panel becomes active.
+uint8_t g_state_picture;
+constexpr uint8_t panel_orientation(uint8_t device, uint8_t picture, bool inner) {
+  constexpr uint8_t orientation[] = {1, 3, 2, 4};  // MotionSensors, in quarter turns
+  if (picture < 1 || picture > 4) return device;  // native Duo, or an older host
+  return orientation[(picture - 1 + inner) % 4];
+}
+
 void send_device_state(uint64_t time_ns) {
   HidService* d = hid_service_for(kUsagePageAppleVendorMotion, kUsageDeviceState);
   if (!d) {
@@ -5059,7 +5066,8 @@ void send_device_state(uint64_t time_ns) {
   q.usage = kUsageDeviceState;
   q.length = sizeof q.report;
   const uint8_t o = g_state_orientation;
-  const uint8_t report[8] = {2, o, o, o, g_state_hinge, 0, 1, 0};
+  const uint8_t report[8] = {2, o, panel_orientation(o, g_state_picture, false),
+                             panel_orientation(o, g_state_picture, true), g_state_hinge, 0, 1, 0};
   memcpy(q.report, report, sizeof report);
   ILOG(kMissing, "device state: hinge %u, orientation %u", g_state_hinge, o);
   if (g_latest_state) {
@@ -5075,9 +5083,10 @@ void send_device_state(uint64_t time_ns) {
 // (`screen`: 1 the folded one, 2 the unfolded one), shut with the folded screen and partly
 // open or flat by the angle with the unfolded one: SpringBoard plays a fold's transition by
 // the angle alone, and the panel it ends on is the state's. Sent when it changes.
-void device_state_from_hinge(double degrees, int screen, uint64_t time_ns) {
+void device_state_from_hinge(double degrees, int screen, uint8_t picture, uint64_t time_ns) {
   const uint8_t hinge = screen == 1 ? 1 : degrees >= 150 ? 3 : screen == 2 || degrees >= 30 ? 2 : 1;
-  if (hinge == g_state_hinge) return;
+  if (hinge == g_state_hinge && picture == g_state_picture) return;
+  g_state_picture = picture;
   g_state_hinge = hinge;
   // The panel the host's screen in use is (the app keeps the angle on its side): the link
   // shows it from the compositor's next picture of either display on.
@@ -5096,7 +5105,7 @@ void device_state_from_orientation(uint32_t orientation, uint64_t time_ns) {
 // How far the hinge is open, in degrees (0 shut, 180 flat), as CoreMotion's angle notifier (in
 // SpringBoard) reads the angle service: a hinge angle event (type 44), the angle as both its
 // angle and its mechanical one, and how fast it moved since the last.
-void hinge_from_host(HidService& d, double degrees, int screen, uint64_t time_ns) {
+void hinge_from_host(HidService& d, double degrees, int screen, uint8_t picture, uint64_t time_ns) {
   static double last_degrees;
   static uint64_t last_ns;
   decltype(LatestHinge::q) q{};
@@ -5133,7 +5142,7 @@ void hinge_from_host(HidService& d, double degrees, int screen, uint64_t time_ns
     g_latest_hinge->have = true;
   }
   hid_enqueue(d, &q, sizeof q);
-  device_state_from_hinge(degrees, screen, time_ns);
+  device_state_from_hinge(degrees, screen, picture, time_ns);
 }
 
 // Device motion as the AOP reports it: CoreMotion's report, version 3, in a vendor-defined
@@ -6482,7 +6491,8 @@ void input_from_host(const hostlink::Input& in) {
           const int node = hid_node_of(m.page, m.usage);
           if (node >= 0) d = hid_service(node);
         }
-        if (d) hinge_from_host(*d, in.x, static_cast<int>(in.y), in.time_ns);
+        const uint8_t picture = in.z >= 1 && in.z <= 4 ? static_cast<uint8_t>(in.z) : 0;
+        if (d) hinge_from_host(*d, in.x, static_cast<int>(in.y), picture, in.time_ns);
         return;
       }
       HidService* d = hid_service_for(m.page, m.usage);

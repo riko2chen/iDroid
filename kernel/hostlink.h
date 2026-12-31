@@ -82,7 +82,8 @@
 //     Ambient light: CIE X, Y, Z with Y in lux;
 //     Hinge (a foldable's, for an iPhone Duo's angle service): x is how far it is open, in
 //     degrees (0 shut, 180 flat), y the screen in use (1 the folded one, 2 the unfolded one,
-//     0 not said), sent when either changes whether iOS asked or not;
+//     0 not said), z the shared picture turn on aligned panels (1 + quarter turns, 0 for
+//     native mounts), sent on change whether iOS asked or not;
 //   a device motion sample, 48 bytes: u32 'IDDM', f32 attitude (a quaternion x, y, z, w, from
 //     a reference frame with z vertical to the device's axes), f32 rotation rate x, y, z
 //     (radians a second, without the gyro's bias), f32 user acceleration x, y, z (g, without

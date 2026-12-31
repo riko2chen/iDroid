@@ -103,7 +103,7 @@ static BOOL scrollDock(UIView *folder, SEL cmd) {
   return uprightBook(folder) ? NO : originalScrollDock(folder, cmd);
 }
 
-#ifdef IDROID_DUO_TODAY_CLIP
+#ifndef IDROID_DUO_DISABLE_TODAY_CLIP
 // The pager intersects the list with the whole window. Today also has a
 // vertical viewport inside a clipped half-page. Use its rows for the
 // duration of the horizontal reveal. Leave settled vertical scrolling alone.
@@ -188,7 +188,7 @@ __attribute__((constructor)) static void installDuoHomeLayout(void) {
   originalTrailing = (void *)method_setImplementation(trail, (IMP)layoutTrailing);
   originalScrollDock = (void *)method_setImplementation(scroll, (IMP)scrollDock);
 
-#ifdef IDROID_DUO_TODAY_CLIP
+#ifndef IDROID_DUO_DISABLE_TODAY_CLIP
   // The implementation can be inherited. Leave all non-root folders alone.
   SEL selector = sel_registerName("_visibleRectForListView:containerView:effectiveContainerSlotRects:"
                                  "iconVisibilityHandling:numberOfInitialIconPagesToPreferVisible:");

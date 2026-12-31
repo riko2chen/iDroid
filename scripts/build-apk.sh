@@ -9,7 +9,7 @@
 # data directory.
 # IDROID_CA_LAB=1 selects the diagnostic Metal bundle. Add
 # IDROID_CA_HOME=1 to time SpringBoard callbacks in that lab build.
-# IDROID_DUO_TODAY_CLIP=1 tests the book pager independently of tracing.
+# IDROID_DUO_TODAY_CLIP=0 restores the original Today visibility calculation.
 set -e
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
@@ -185,14 +185,14 @@ for daemon in build/guest-daemon/idroid-daemon \
     echo "build-apk.sh: no $daemon"
   fi
 done
-if [ "${IDROID_CA_HOME:-0}" = 1 ] || [ "${IDROID_DUO_TODAY_CLIP:-0}" = 1 ]; then
+if [ "${IDROID_CA_HOME:-0}" = 1 ] || [ "${IDROID_DUO_TODAY_CLIP:-1}" = 0 ]; then
   set --
   if [ "${IDROID_CA_HOME:-0}" = 1 ]; then
     test "${IDROID_CA_LAB:-0}" = 1 || exit 1
     set -- gpu/perf/ca_lab/home_time.m
   fi
-  if [ "${IDROID_DUO_TODAY_CLIP:-0}" = 1 ]; then
-    set -- "$@" -DIDROID_DUO_TODAY_CLIP
+  if [ "${IDROID_DUO_TODAY_CLIP:-1}" = 0 ]; then
+    set -- "$@" -DIDROID_DUO_DISABLE_TODAY_CLIP
   fi
   ca_home="$O/assets/daemons/idroid-status-bar.dylib"
   xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -Os -Wall -Werror \

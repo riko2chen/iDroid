@@ -260,7 +260,7 @@ static void testToday(void) {
   root.proposed = CGRectMake(426, 0, 4, 951);
   page.center = CGPointMake(-211, 415.5);
   list.center = CGPointMake(-211, 1033.25);
-#ifndef IDROID_DUO_TODAY_CLIP
+#ifdef IDROID_DUO_DISABLE_TODAY_CLIP
   assert(CGRectEqualToRect(rect(), root.proposed));
   return;
 #endif
@@ -343,7 +343,7 @@ class DuoHomeLayoutTest(unittest.TestCase):
         harness.write_text(HARNESS)
         cls.executables = [directory / "duo-home-test", directory / "duo-home-clip-test"]
         for clip, executable in enumerate(cls.executables):
-            flags = ["-DIDROID_DUO_TODAY_CLIP"] if clip else []
+            flags = [] if clip else ["-DIDROID_DUO_DISABLE_TODAY_CLIP"]
             process = subprocess.run(
                 ["xcrun", "clang", "-Wall", "-Werror", *flags, "-I", str(directory),
                  "-framework", "Foundation", "-framework", "CoreGraphics",

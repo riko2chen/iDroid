@@ -213,7 +213,14 @@ final class PanelLink {
 
     private static final long TURNS_SETTLE_MS = 150;
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private volatile int hingePictureTurns;
     private final Runnable tellTurns = () -> {
+        // Both fitted panels follow the same picture. Use its settled turn even when
+        // the active panel (and therefore the device turn) changes first.
+        if (hingePictureTurns != displayQuarterTurns && DuoDisplay.fitted()) {
+            hingePictureTurns = displayQuarterTurns;
+            sendHinge();
+        }
         MotionSensors ms;
         synchronized (this) { ms = sensors; }
         if (ms != null) ms.setDisplayQuarterTurns(told(displayQuarterTurns));
@@ -280,7 +287,8 @@ final class PanelLink {
 
     private void sendHinge() {
         float degrees = hingeDegrees;
-        if (degrees >= 0) sensor(System.nanoTime(), MotionSensors.HINGE, degrees, hingeInner ? 2 : 1, 0);
+        if (degrees >= 0) sensor(System.nanoTime(), MotionSensors.HINGE, degrees, hingeInner ? 2 : 1,
+                DuoDisplay.fitted() ? hingePictureTurns + 1 : 0);
     }
 
     /** Device motion: attitude x, y, z, w, rotation rate, user acceleration (hostlink.h). */
