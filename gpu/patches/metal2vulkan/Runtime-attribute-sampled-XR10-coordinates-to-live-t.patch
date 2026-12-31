@@ -8,30 +8,30 @@ Upstream-Status: Pending
 Signed-off-by: Riko <symeonchen@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/lib.rs        |   1 +
- crates/metal2vulkan-runtime/src/pass_trace.rs | 122 ++-
+ crates/metal2vulkan-runtime/src/pass_trace.rs | 124 ++-
  crates/metal2vulkan-runtime/src/readback.rs   |  12 +
- crates/metal2vulkan-runtime/src/render.rs     |  65 +-
- .../src/render_encoder.rs                     |  89 ++
+ crates/metal2vulkan-runtime/src/render.rs     |  47 +-
+ .../src/render_encoder.rs                     |  90 ++
  crates/metal2vulkan-runtime/src/ring.rs       |   9 +
- .../src/tests/subgroup_sizes.rs               |   1 +
+ .../src/tests/subgroup_sizes.rs               |   3 +
  crates/metal2vulkan-runtime/src/uv_trace.rs   | 774 ++++++++++++++++++
- 8 files changed, 1046 insertions(+), 27 deletions(-)
+ 8 files changed, 1029 insertions(+), 31 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/uv_trace.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index 091419ddb6ccf1ee465700f5f15fc4cbfc430c59..a38d6e36aef19bbbd38881644ca807d48171d538 100644
+index 771773053c13e0289b51ec0595df269750b37faa..e2e1376e94c30fcda179d3400d8eeebc6db9ea9a 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -90,6 +90,7 @@ mod tiled;
- mod times;
+@@ -114,6 +114,7 @@ mod times;
+ mod turns;
  mod unordered;
- mod unseen;
+ mod unsubmitted;
 +mod uv_trace;
  mod visibility;
  
- pub use arrays::{IndexClass, IndexGrant, ResourceId};
+ pub use additions::RenderPipelineFunctionsDescriptor;
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
-index e5a0176ee0a3e76f0883b00d5355a6c7c4c928d7..451fb80732507d4c5275d2ff7baecc116640df36 100644
+index 64ad88bfdd9e9c0dbff10f5ce012b15b6183b408..9fbd11b7d132b78f513f16b31eaa121e8db76a1b 100644
 --- a/crates/metal2vulkan-runtime/src/pass_trace.rs
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -20,6 +20,7 @@ struct Span {
@@ -189,6 +189,15 @@ index e5a0176ee0a3e76f0883b00d5355a6c7c4c928d7..451fb80732507d4c5275d2ff7baecc11
      pub(crate) fn mark(&mut self, device: &ash::Device, command: vk::CommandBuffer) {
          if !self.batches || !self.open || self.marks.len() >= MAX_MARKS as usize {
              return;
+@@ -315,7 +379,7 @@ impl Trace {
+         for (j, &(i, n)) in self.marks.iter().enumerate() {
+             if j == 0 || self.marks[j - 1].0 != i {
+                 // SAFETY: both timestamps belong to this completed span.
+-                prev = unsafe { readback::timestamps(&core.device, self.pool, i as u32 * 2) };
++                prev = unsafe { readback::timestamps(&core.device, self.pool, i as u32 * 2, None) };
+             }
+             if let Some((start, end)) = prev {
+                 let _ = write!(
 @@ -330,7 +394,7 @@ impl Trace {
  
      /// Only successful completions pass a scheduling time. Never read failed or dropped work.
@@ -248,10 +257,10 @@ index e5a0176ee0a3e76f0883b00d5355a6c7c4c928d7..451fb80732507d4c5275d2ff7baecc11
          marks: Vec::new(),
          dependencies: true,
 diff --git a/crates/metal2vulkan-runtime/src/readback.rs b/crates/metal2vulkan-runtime/src/readback.rs
-index 74d8533f21586d34e4d4e1b26fe5f722a49f9723..1b1093f63daf7442b79571057fbbfb9f2a300f82 100644
+index cd61c7df72908debaaced2aa739d0ec11eec420f..890fdf8d437d04e01d3e473ff058f70f978bd262 100644
 --- a/crates/metal2vulkan-runtime/src/readback.rs
 +++ b/crates/metal2vulkan-runtime/src/readback.rs
-@@ -86,3 +86,15 @@ pub(crate) unsafe fn texels(
+@@ -137,3 +137,15 @@ pub(crate) unsafe fn texels(
          };
      }
  }
@@ -268,37 +277,46 @@ index 74d8533f21586d34e4d4e1b26fe5f722a49f9723..1b1093f63daf7442b79571057fbbfb9f
 +    unsafe { std::ptr::copy_nonoverlapping(start, output.as_mut_ptr(), output.len()) };
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
-index 782a7b240a00dbacf9ebe5fec6b6941153ecb68a..c54be7f8d7e0c69c06a15e534787f83faabac4ab 100644
+index 2cb5e404cc49578f55dc3be7e1591e391abdfe45..4105d84a2d7a9a11e233654dfd558ba98cdc5983 100644
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -1222,7 +1222,13 @@ impl Bare {
-         };
-         for &twin in twins {
-             for stage in &bare.stages {
--                match stage_module(core, stage, (content.samples, mesh), twin) {
-+                match stage_module(
-+                    core,
-+                    stage,
-+                    (content.samples, mesh),
-+                    twin,
-+                    content.uv_offset(core, own),
-+                ) {
-                     Ok(module) if twin => made.1.push(module),
-                     Ok(module) => made.0.push(module),
-                     Err(error) => {
-@@ -1506,6 +1512,7 @@ static CONTENT_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
+@@ -1590,7 +1590,7 @@ impl FormSets {
+         if !agree {
+             return Err(draw_input(DrawInputCause::DescriptorSet));
+         }
+-        let set = |words| Modules::of(core, &bare.stages, content.specialized(), words);
++        let set = |words| Modules::of(core, &bare.stages, content.specialized(), words, content.uv_offset(core, own));
+         Ok(FormSets {
+             pass: Some(pass),
+             plain: Set::of(set(false)?),
+@@ -1849,6 +1849,7 @@ const CREATE: &str = "vkCreateGraphicsPipelines";
  
  /// One stage's shader module and what a `VkPipeline` of it takes.
  pub(crate) struct Module {
 +    pub(crate) uv: Option<Arc<crate::uv_trace::Sites>>,
      pub(crate) module: vk::ShaderModule,
-     pub(crate) entry: CString,
-     pub(crate) stage: vk::ShaderStageFlags,
-@@ -3063,6 +3070,24 @@ struct Content {
-     mesh: Option<MeshThreads>,
+     /// Of the module's words, its entry's flags and its subgroup size, for the pipeline cache.
+     pub(crate) key: Key,
+@@ -1881,13 +1882,14 @@ impl Modules {
+         stages: &[metal2vulkan::pipeline::StageModule],
+         made: Specialized<'_>,
+         words: bool,
++        uv_offset: Option<u32>,
+     ) -> Result<Arc<Modules>, Error> {
+         let mut modules = Modules {
+             core: Arc::clone(core),
+             each: Vec::with_capacity(stages.len()),
+         };
+         for stage in stages {
+-            (modules.each).push(stage_module(core, stage, made, words)?);
++            (modules.each).push(stage_module(core, stage, made, words, uv_offset)?);
+         }
+         Ok(Arc::new(modules))
+     }
+@@ -3571,6 +3573,20 @@ struct Content {
  }
  
-+impl Content {
+ impl Content {
 +    fn uv_offset(&self, core: &Core, draws: &Draws) -> Option<u32> {
 +        use metal2vulkan::metal::PixelFormat as F;
 +        let target = crate::pass_trace::uv_draw()?;
@@ -311,46 +329,22 @@ index 782a7b240a00dbacf9ebe5fec6b6941153ecb68a..c54be7f8d7e0c69c06a15e534787f83f
 +            _ => return None,
 +        }
 +        let offset = crate::uv_trace::offset(core);
-+        (draws.push_len <= offset).then_some(offset)
++        (draws.push_len <= offset).then_some(offset)    }
 +
-+    }
-+}
-+
- /// A blend implemented by the fragment function needs the value the previous fragment
- /// stored at this pixel. Neither a shadow sampled between draws nor a bare pass suffices.
- fn requires_ordered_input(pipeline: &RenderPipeline) -> bool {
-@@ -3337,7 +3362,13 @@ impl RenderCompiled {
-                     handles = Some(handles.unwrap_or(false) | h);
-                 }
-             }
--            match stage_module(core, stage, (samples, mesh), false) {
-+            match stage_module(
-+                core,
-+                stage,
-+                (samples, mesh),
-+                false,
-+                content.uv_offset(core, &draws),
-+            ) {
-                 Ok(module) => stages.push(module),
-                 Err(error) => {
-                     release(core, &stages);
-@@ -3353,7 +3384,13 @@ impl RenderCompiled {
-                 core.counters.count(Metric::WordContents);
-                 let mut twin = Vec::new();
-                 for stage in &pipeline.stages {
--                    match stage_module(core, stage, (samples, mesh), true) {
-+                    match stage_module(
-+                        core,
-+                        stage,
-+                        (samples, mesh),
-+                        true,
-+                        content.uv_offset(core, &draws),
-+                    ) {
-                         Ok(module) => twin.push(module),
-                         Err(error) => {
-                             release(core, &twin);
-@@ -3934,6 +3971,16 @@ impl RenderCompiled {
+     /// What its shader modules are specialized on.
+     fn specialized(&self) -> Specialized<'_> {
+         (self.samples, self.mesh, &self.object_lengths)
+@@ -3870,7 +3886,7 @@ impl RenderCompiled {
+         if draws.planes && core.planes_layout.is_none() {
+             return Err(draw_input(DrawInputCause::DescriptorSet));
          }
+-        let modules = |words| Modules::of(core, &pipeline.stages, content.specialized(), words);
++        let modules = |words| Modules::of(core, &pipeline.stages, content.specialized(), words, content.uv_offset(core, &draws));
+         let plain = Set::of(modules(false)?);
+         let mut notes: Vec<_> = constexpr_notes(translator.profile(), &constexprs).collect();
+         // Where a stage declares `SpecKey::TexelBufferWords`, whether one reaches a texture buffer
+@@ -4489,6 +4505,16 @@ impl RenderCompiled {
+         &self.of_form(inputs).set(words).modules.each
      }
  
 +    pub(crate) fn uv_sites(
@@ -366,47 +360,62 @@ index 782a7b240a00dbacf9ebe5fec6b6941153ecb68a..c54be7f8d7e0c69c06a15e534787f83f
      /// Whether a draw with `tables` bound runs the words twin, and why: where a stage declares
      /// `SpecKey::TexelBufferWords`, a texture buffer held as words bound at a texture buffer slot
      /// a function declares, or, where one reaches a texture buffer through a handle, a live texture
-@@ -4657,6 +4704,7 @@ fn stage_module(
+@@ -5326,6 +5352,7 @@ fn stage_module(
      stage: &metal2vulkan::pipeline::StageModule,
-     (samples, mesh): (u32, Option<MeshThreads>),
+     (samples, mesh, object_lengths): Specialized<'_>,
      words: bool,
 +    uv_offset: Option<u32>,
  ) -> Result<Module, Error> {
      let [object, threads] = mesh.map_or([0; 2], |mesh| mesh.workgroups);
      let mut values = Vec::new();
-@@ -4690,7 +4738,15 @@ fn stage_module(
+@@ -5368,7 +5395,12 @@ fn stage_module(
+         // The module for draws of points differs from the other in those constants alone, and a
+         // pipeline's key holds the draws' class.
+         key.get_or_insert_with(|| Key::of(&words));
+-        let info = vk::ShaderModuleCreateInfo::default().code(&words);
++        let instrumented = uv_offset
++            .filter(|_| kind == vk::ShaderStageFlags::FRAGMENT)
++            .and_then(|offset| crate::uv_trace::instrument(&words, offset));
++        let info = vk::ShaderModuleCreateInfo::default().code(
++            instrumented.as_ref().map_or(words.as_slice(), |(words, _)| words),
++        );
+         // SAFETY: the words are the translator's SPIR-V with its constants fixed, valid where the
+         // translator's are, for the features device creation enabled.
+         let module = unsafe { core.device.create_shader_module(&info, None) }
+@@ -5380,12 +5412,13 @@ fn stage_module(
+             let name = format!("{:x}.spv", module.as_raw());
+             let _ = std::fs::write(std::path::Path::new(&dir).join(name), bytes);
+         }
+-        Ok(module)
++        Ok((module, instrumented.map(|(_, sites)| Arc::new(sites))))
      };
-     let flags = vk::PipelineShaderStageCreateFlags::from_raw(stage.stage_flags.as_raw());
-     let kind = vk::ShaderStageFlags::from_raw(stage.stage.as_raw());
--    let info = vk::ShaderModuleCreateInfo::default().code(&words);
-+    let instrumented = uv_offset
-+        .filter(|_| kind == vk::ShaderStageFlags::FRAGMENT)
-+        .and_then(|offset| crate::uv_trace::instrument(&words, offset));
-+    let info = vk::ShaderModuleCreateInfo::default().code(
-+        instrumented
-+            .as_ref()
-+            .map_or(words.as_slice(), |(words, _)| words),
-+    );
-+
-     // SAFETY: the words are the translator's SPIR-V with its constants fixed, valid where the
-     // translator's are, for the features device creation enabled.
-     let module = unsafe { core.device.create_shader_module(&info, None) }
-@@ -4703,6 +4759,7 @@ fn stage_module(
-         let _ = std::fs::write(std::path::Path::new(&dir).join(name), bytes);
-     }
-     Ok(Module {
-+        uv: instrumented.map(|(_, sites)| Arc::new(sites)),
+-    let module = make(&values)?;
++    let (module, uv) = make(&values)?;
+     let states = u64::from(flags.as_raw()) << 32;
+     let states = states | u64::from(stage.required_subgroup_size.unwrap_or(0));
+     let mut made = Module {
++        uv,
          module,
-         entry,
-         stage: kind,
+         key: Key::of(&[]),
+         points: None,
+@@ -5401,7 +5434,7 @@ fn stage_module(
+             }
+         }
+         match make(&values) {
+-            Ok(module) => made.points = Some(module),
++            Ok((module, _)) => made.points = Some(module),
+             Err(error) => {
+                 (core.reaper).give(Job::Free(Free::ShaderModule(made.module)));
+                 return Err(error);
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a..8b3e0573c6662fa59609e7a2347750bc17c2158e 100644
+index 935721481f2ffa4dccc86226a511bc3b001fc9c0..58f06f2f2405bae99f5570e9d685472c63750919 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -6366,6 +6366,53 @@ impl RenderCommandEncoder {
-                 made
-             }
-         };
+@@ -7154,6 +7154,54 @@ impl RenderCommandEncoder {
+         // An execution under the last provoking vertex draws under another raster state than the
+         // encoder's draws, whose pipeline the last draw's is.
+         let apart = executes && self.raster.last;
++        let building = recording(&mut self.building);
 +        // The optional tail pointer is set on every instrumented draw, even when this command
 +        // buffer is not sampled. An alternate pipeline selected by indirect parameters gets zero.
 +        let uv_probe = if crate::pass_trace::uv_draw().is_some() {
@@ -454,20 +463,19 @@ index e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a..8b3e0573c6662fa59609e7a2347750bc
 +        } else {
 +            None
 +        };
-         let discards = compiled.discards();
          let writes_memory = draws.writes_memory;
          // Only extend the split run past ordinary colour draws. Other draws (including
-@@ -6611,8 +6658,36 @@ impl RenderCommandEncoder {
+         // executions, storage writes and shadow fetches) keep the old restart rule.
+@@ -7452,7 +7500,35 @@ impl RenderCommandEncoder {
              && (commands
                  || (self.pipeline.as_ref())
                      .is_some_and(|state| state.inner.compiled.draws.reads_unbound));
 +        let uv_region = if matches!(uv_probe, Some(Some(_))) {
-+            self.drawn_over(self.viewport_count.into())
++            self.drawn_over(self.viewports.len())
 +        } else {
 +            [[0; 2]; 2]
 +        };
-         let building = (self.building.as_deref_mut())
-             .expect("an encoder holds its command buffer's recording until it ends");
+         let building = recording(&mut self.building);
 +        let uv_address = uv_probe.map(|probe| {
 +            if let Some((request, sites, bound, pipeline)) = probe {
 +                if let Ok(slot) = building.reserve_ring(crate::uv_trace::BYTES) {
@@ -494,10 +502,10 @@ index e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a..8b3e0573c6662fa59609e7a2347750bc
          if unslotted {
              building.count(Metric::UnslottedAttachmentReads);
          }
-@@ -6917,6 +6992,15 @@ impl RenderCommandEncoder {
+@@ -7759,6 +7835,15 @@ impl RenderCommandEncoder {
+                     }
+                 }
              }
-             building.vertex_bound();
-             building.push_draw(core, command, &self.push);
 +            if let Some(address) = uv_address {
 +                device.cmd_push_constants(
 +                    command,
@@ -510,7 +518,7 @@ index e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a..8b3e0573c6662fa59609e7a2347750bc
              // A draw by bits: each of its draws after its tests, its reference and, past the
              // first, whose bit is the one the push bytes hold, its bit.
              let bit_draws = bits
-@@ -7078,6 +7162,11 @@ impl RenderCommandEncoder {
+@@ -7870,6 +7955,11 @@ impl RenderCommandEncoder {
                  }
              }
          }
@@ -523,10 +531,10 @@ index e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a..8b3e0573c6662fa59609e7a2347750bc
              trace.mark(&core.device, command);
          }
 diff --git a/crates/metal2vulkan-runtime/src/ring.rs b/crates/metal2vulkan-runtime/src/ring.rs
-index 43ecb725ea625cbbe5d3d6118e48613aefacbe48..cefe837a28c4345dbf0e15bef877c82042fb0dbe 100644
+index 07df282e87bc878fd1c0224aa5e8d04b34434b30..8801dd19031d8274c4d4c9e29f05adc752e463ac 100644
 --- a/crates/metal2vulkan-runtime/src/ring.rs
 +++ b/crates/metal2vulkan-runtime/src/ring.rs
-@@ -215,6 +215,15 @@ pub(crate) struct Reserved {
+@@ -225,6 +225,15 @@ pub(crate) struct Reserved {
  }
  
  impl Reserved {
@@ -543,17 +551,33 @@ index 43ecb725ea625cbbe5d3d6118e48613aefacbe48..cefe837a28c4345dbf0e15bef877c820
      ///
      /// # Safety
 diff --git a/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs b/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
-index cbfcbea2b3350385460e5b76b7a90340937c69fb..079eb25b3798cc2e5e1dbe6361accc95e6ae626c 100644
+index 65360629837a1de3a801c8339b32af031da11e74..2756402ccc7fa754bc203c0c87e8bc6e600a7381 100644
 --- a/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/subgroup_sizes.rs
-@@ -35,6 +35,7 @@ use std::ffi::CString;
+@@ -34,6 +34,7 @@ use ash::vk;
  #[test]
  fn a_render_stage_is_made_at_the_subgroup_size_the_translator_pins() {
      let module = |stage, subgroup_size| Module {
 +        uv: None,
          module: vk::ShaderModule::null(),
-         entry: CString::new("main").expect("an entry point"),
-         stage,
+         points: None,
+         entry: c"main",
+@@ -78,6 +79,7 @@ fn a_fragment_stage_says_its_state_s_alpha_to_coverage_and_alpha_to_one() {
+         flags: vk::PipelineShaderStageCreateFlags::empty(),
+         subgroup_size: None,
+         key: crate::cache::Key::of(&[]),
++        uv: None,
+     };
+     let stages = [vk::ShaderStageFlags::VERTEX, vk::ShaderStageFlags::FRAGMENT].map(module);
+     assert_eq!(alpha_said(false, false), None);
+@@ -118,6 +120,7 @@ fn a_pipeline_of_points_takes_the_module_for_points() {
+         flags: vk::PipelineShaderStageCreateFlags::empty(),
+         subgroup_size: None,
+         key: crate::cache::Key::of(&[]),
++        uv: None,
+     };
+     let stages = [module(1, Some(2)), module(3, None)];
+     for (points, taken) in [(false, [1, 3]), (true, [2, 3])] {
 diff --git a/crates/metal2vulkan-runtime/src/uv_trace.rs b/crates/metal2vulkan-runtime/src/uv_trace.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..057a7a4a879a71fdd57f8dfaabbb080efd695d43

@@ -12,10 +12,10 @@ Signed-off-by: Riko <symeonchen@gmail.com>
  2 files changed, 60 insertions(+), 1 deletion(-)
 
 diff --git a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-index 2f3cd58d054bb32d451b67634e72a2c2d58cd33a..8d20cbe3e75e0d2ea04eb0ab07840d88f21bc4fe 100644
+index 06148e0758101d6dd4c15f05c8d196c127e1eae0..7912acea56fea5c374873b810a0398098b4e16c2 100644
 --- a/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/cmdbuf.rs
-@@ -5345,6 +5345,7 @@ fn render_pass_hints(
+@@ -5613,6 +5613,7 @@ fn render_pass_hints(
  ) -> RenderPassHints {
      let mut scissor_valid = true;
      let mut colors_valid = true;
@@ -23,7 +23,7 @@ index 2f3cd58d054bb32d451b67634e72a2c2d58cd33a..8d20cbe3e75e0d2ea04eb0ab07840d88
      let mut current_scissor: Option<Option<[u32; 4]>> = None;
      let mut bounds: Option<[u32; 4]> = None;
      let mut pipeline_fetches = false;
-@@ -5393,6 +5394,7 @@ fn render_pass_hints(
+@@ -5661,6 +5662,7 @@ fn render_pass_hints(
              };
          }
          match render::classify_pass_op(tag, body) {
@@ -31,7 +31,7 @@ index 2f3cd58d054bb32d451b67634e72a2c2d58cd33a..8d20cbe3e75e0d2ea04eb0ab07840d88
              render::PassOp::SetScissor(rect) => current_scissor = Some(rect),
              render::PassOp::SetPipeline(id) => {
                  let (fetches, colors) = pipeline_info(id);
-@@ -5410,7 +5412,17 @@ fn render_pass_hints(
+@@ -5678,7 +5680,17 @@ fn render_pass_hints(
                      }
                  }
                  if scissor_valid {
@@ -50,7 +50,7 @@ index 2f3cd58d054bb32d451b67634e72a2c2d58cd33a..8d20cbe3e75e0d2ea04eb0ab07840d88
                          None => scissor_valid = false,
                          Some(None) => {}
                          Some(Some([x0, y0, x1, y1])) => {
-@@ -18051,6 +18063,27 @@ mod tests {
+@@ -19689,6 +19701,27 @@ pub(super) mod tests {
          };
          let end = op(RGFX_OP_ENCODER_END, &[]);
  
@@ -79,10 +79,10 @@ index 2f3cd58d054bb32d451b67634e72a2c2d58cd33a..8d20cbe3e75e0d2ea04eb0ab07840d88
          let single = [scissor(100, 200, 50, 60), draw(), end.clone()].concat();
          assert_eq!(render_scissor_bounds(&single), Some([100, 200, 50, 60]));
 diff --git a/crates/reims-vgpu/src/graphics/decode/render.rs b/crates/reims-vgpu/src/graphics/decode/render.rs
-index 3f33706343e8422151003c8019e81c19dfa01fd7..ad19423c0b7f946ed4f94d229bd0115e494ceb9e 100644
+index 2a51835e7adfd6476935575ccc79637a8e07ade1..5ad5830d7ffed0e505cb4adf5f023af1702fbe29 100644
 --- a/crates/reims-vgpu/src/graphics/decode/render.rs
 +++ b/crates/reims-vgpu/src/graphics/decode/render.rs
-@@ -149,6 +149,8 @@ pub(super) fn scissor_rect(m: &RgfxOpSetScissorRect) -> MtlScissorRect {
+@@ -276,6 +276,8 @@ tailed! {
  pub(super) enum PassOp {
      /// Sets the active scissor bounding box (`None` = empty scissor, `Some([x0, y0, x1, y1])`).
      SetScissor(Option<[u32; 4]>),
@@ -91,7 +91,7 @@ index 3f33706343e8422151003c8019e81c19dfa01fd7..ad19423c0b7f946ed4f94d229bd0115e
      /// Binds a render pipeline state by object ID.
      SetPipeline(u64),
      /// A rasterized draw clipped to the active scissor rectangle(s).
-@@ -176,6 +178,30 @@ pub(super) fn classify_pass_op(tag: u16, payload: &[u8]) -> PassOp {
+@@ -303,6 +305,30 @@ pub(super) fn classify_pass_op(tag: u16, payload: &[u8]) -> PassOp {
          (x1 > x0 && y1 > y0).then_some([x0, y0, x1, y1])
      };
      match tag {
@@ -120,5 +120,5 @@ index 3f33706343e8422151003c8019e81c19dfa01fd7..ad19423c0b7f946ed4f94d229bd0115e
 +            PassOp::Viewport(None)
 +        }
          RGFX_OP_RENDER_SET_SCISSOR_RECT => {
-             let Ok((m, _)) = RgfxOpSetScissorRect::read_from_prefix(payload) else {
+             let Ok(m) = body::<RgfxOpScissorRect>(tag, payload) else {
                  return PassOp::Unbounded;

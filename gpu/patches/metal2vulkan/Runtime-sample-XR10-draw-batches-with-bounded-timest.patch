@@ -8,12 +8,12 @@ Upstream-Status: Pending
 Signed-off-by: Riko <symeonchen@gmail.com>
 ---
  crates/metal2vulkan-runtime/src/pass_trace.rs | 102 +++++++++++++++---
- crates/metal2vulkan-runtime/src/readback.rs   |  26 ++++-
+ crates/metal2vulkan-runtime/src/readback.rs   |  18 ++++
  .../src/render_encoder.rs                     |   3 +
- 3 files changed, 112 insertions(+), 19 deletions(-)
+ 3 files changed, 109 insertions(+), 14 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
-index 2a1add21968a52e6e707a1c0f9fda49beaeb51c9..e5a0176ee0a3e76f0883b00d5355a6c7c4c928d7 100644
+index 9a0a806282f35d74c566a6c9d97fd374552911a2..64ad88bfdd9e9c0dbff10f5ce012b15b6183b408 100644
 --- a/crates/metal2vulkan-runtime/src/pass_trace.rs
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
@@ -161,7 +161,7 @@ index 2a1add21968a52e6e707a1c0f9fda49beaeb51c9..e5a0176ee0a3e76f0883b00d5355a6c7
 -        if let Some(line) = self.line(scheduled, gpu_times, retiring, |first| {
 +        if let Some(mut line) = self.line(scheduled, gpu_times, retiring, |first| {
              // SAFETY: both queries belong to this sample, now complete. The read never waits.
-             let pair = unsafe { readback::timestamps(&core.device, self.pool, first) };
+             let pair = unsafe { readback::timestamps(&core.device, self.pool, first, None) };
              pair.map(|(a, b)| core.ticks.span(a, b))
          }) {
 +            self.batches_line(core, &mut line);
@@ -204,23 +204,13 @@ index 2a1add21968a52e6e707a1c0f9fda49beaeb51c9..e5a0176ee0a3e76f0883b00d5355a6c7
          pool: vk::QueryPool::null(),
          recording: 1,
 diff --git a/crates/metal2vulkan-runtime/src/readback.rs b/crates/metal2vulkan-runtime/src/readback.rs
-index 727d3c5550db76d6a04cd77f4ea29820c63a997d..74d8533f21586d34e4d4e1b26fe5f722a49f9723 100644
+index 27da498796011758876cb8b9fc2b71244e416135..cd61c7df72908debaaced2aa739d0ec11eec420f 100644
 --- a/crates/metal2vulkan-runtime/src/readback.rs
 +++ b/crates/metal2vulkan-runtime/src/readback.rs
-@@ -39,11 +39,27 @@ pub(crate) unsafe fn timestamps(
-     first: u32,
- ) -> Option<(u64, u64)> {
-     let mut values = [0_u64; 2];
--    // SAFETY: by the caller; `values` holds two 64-bit results.
--    let read = unsafe {
--        device.get_query_pool_results(pool, first, &mut values, vk::QueryResultFlags::TYPE_64)
--    };
--    read.ok().map(|()| (values[0], values[1]))
-+    // SAFETY: the caller guarantees both slots.
-+    unsafe { timestamp_range(device, pool, first, &mut values) }?;
-+    Some((values[0], values[1]))
-+}
-+
+@@ -95,6 +95,24 @@ pub(crate) unsafe fn written(
+     Ok((start || copies[0][1] != 0, end))
+ }
+ 
 +/// Nonblocking timestamps for a contiguous series of diagnostic markers.
 +/// Bound: only diagnostic intervals use the values. Unavailable slots skip the sample.
 +///
@@ -237,14 +227,16 @@ index 727d3c5550db76d6a04cd77f4ea29820c63a997d..74d8533f21586d34e4d4e1b26fe5f722
 +    // SAFETY: by the caller. Each slot supplies one 64-bit timestamp.
 +    unsafe { device.get_query_pool_results(pool, first, values, vk::QueryResultFlags::TYPE_64) }
 +        .ok()
- }
- 
++}
++
  /// Copies `runs` (each an offset in `bytes`, one in `staging`, and a length) from a span of the
+ /// staging region the GPU copied a texture's bytes into, for `Texture::get_bytes`.
+ ///
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 700971c4d4b644ac06c414c005fe4fc349888afb..e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a 100644
+index 565773996606fa3defbb85786daa65d7b284c555..935721481f2ffa4dccc86226a511bc3b001fc9c0 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -7078,6 +7078,9 @@ impl RenderCommandEncoder {
+@@ -7870,6 +7870,9 @@ impl RenderCommandEncoder {
                  }
              }
          }

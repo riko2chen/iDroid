@@ -13,7 +13,7 @@ Signed-off-by: Riko <symeonchen@gmail.com>
  2 files changed, 121 insertions(+), 10 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
-index 38ba70a4c6f2669b2a36fc2e76dc3f9a29a57b00..2a1add21968a52e6e707a1c0f9fda49beaeb51c9 100644
+index e2caa6021fdbb6a74e412d7af84c004136a318bb..9a0a806282f35d74c566a6c9d97fd374552911a2 100644
 --- a/crates/metal2vulkan-runtime/src/pass_trace.rs
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -4,6 +4,7 @@
@@ -214,10 +214,10 @@ index 38ba70a4c6f2669b2a36fc2e76dc3f9a29a57b00..2a1add21968a52e6e707a1c0f9fda49b
 +    assert_eq!(trace.spans[0].uses.len(), 128);
 +}
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 3cae95ebbe410d3ae7acf7e55d7d0278cbf3371c..700971c4d4b644ac06c414c005fe4fc349888afb 100644
+index bf09c95c230a1d3b99117e64d8789661de164dfb..565773996606fa3defbb85786daa65d7b284c555 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -5781,6 +5781,28 @@ impl RenderCommandEncoder {
+@@ -6678,6 +6678,28 @@ impl RenderCommandEncoder {
              return Err(Error::Refused(Refusal::MeshDraw));
          }
          let draws = &compiled.draws;
@@ -234,7 +234,7 @@ index 3cae95ebbe410d3ae7acf7e55d7d0278cbf3371c..700971c4d4b644ac06c414c005fe4fc3
 +                    },
 +                ))
 +            });
-+            let declared = self.declared.each.iter().filter_map(|(_, a, t, ..)| {
++            let declared = self.declared.all.each.iter().filter_map(|(_, a, t, ..)| {
 +                let t = t.as_ref()?;
 +                Some((t.hazard_id(), if a.reads() { 'd' } else { 's' }))
 +            });

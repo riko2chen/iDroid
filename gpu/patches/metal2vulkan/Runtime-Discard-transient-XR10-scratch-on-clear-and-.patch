@@ -12,15 +12,14 @@ Signed-off-by: Riko <symeonchen@gmail.com>
  crates/metal2vulkan-runtime/src/pass.rs       |  24 +--
  crates/metal2vulkan-runtime/src/pass_trace.rs | 156 +++++++++++++-----
  .../src/render_encoder.rs                     |  33 +++-
- .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
- .../src/tests/two_plane_targets.rs            |  87 ++++++++++
- 5 files changed, 249 insertions(+), 52 deletions(-)
+ .../src/tests/two_plane_targets.rs            |  82 +++++++++
+ 4 files changed, 243 insertions(+), 52 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index bf82780fb69e5029b38497f72f709363a1888598..d04bf17b2bd12f95a1551d02d31d5442bfcea413 100644
+index 95f53e4b318c1887058a2b378827de69ed6be230..741af404c066ed8d1e13fb84c90b33210038a389 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1112,14 +1112,14 @@ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMa
+@@ -1192,14 +1192,14 @@ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMa
      if pass.layers != 1 || desc.visibility_result_buffer.is_some() {
          return DiscardMask::EMPTY;
      }
@@ -37,7 +36,7 @@ index bf82780fb69e5029b38497f72f709363a1888598..d04bf17b2bd12f95a1551d02d31d5442
              || pass.samples != vk::SampleCountFlags::TYPE_1
              || pass.depth.is_some()
              || pass.stencil.is_some()
-@@ -2888,13 +2888,15 @@ fn can_prune_xr10(planes: usize, first: Option<PixelFormat>) -> bool {
+@@ -3258,13 +3258,15 @@ fn can_prune_xr10(planes: usize, first: Option<PixelFormat>) -> bool {
      planes == 1 && first == Some(PixelFormat::RGB10A82PXR10)
  }
  
@@ -55,7 +54,7 @@ index bf82780fb69e5029b38497f72f709363a1888598..d04bf17b2bd12f95a1551d02d31d5442
  }
  
  /// Returns the new length of `Pass::colors` after dropping trailing unused `Memoryless`
-@@ -2988,13 +2990,15 @@ mod render_area_tests {
+@@ -3358,13 +3360,15 @@ mod render_area_tests {
      }
  
      #[test]
@@ -78,7 +77,7 @@ index bf82780fb69e5029b38497f72f709363a1888598..d04bf17b2bd12f95a1551d02d31d5442
  
      #[test]
 diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
-index 451fb80732507d4c5275d2ff7baecc116640df36..12cd3c64bb09435c6fa85f2320193a6d45647871 100644
+index 9fbd11b7d132b78f513f16b31eaa121e8db76a1b..2c69e3d22b050f5b3a761a7d1c013f9f6f5b8a16 100644
 --- a/crates/metal2vulkan-runtime/src/pass_trace.rs
 +++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
 @@ -15,6 +15,24 @@ use std::sync::OnceLock;
@@ -274,7 +273,7 @@ index 451fb80732507d4c5275d2ff7baecc116640df36..12cd3c64bb09435c6fa85f2320193a6d
 +            let (i, n) = (*i, *n);
              if j == 0 || self.marks[j - 1].0 != i {
                  // SAFETY: both timestamps belong to this completed span.
-                 prev = unsafe { readback::timestamps(&core.device, self.pool, i as u32 * 2) };
+                 prev = unsafe { readback::timestamps(&core.device, self.pool, i as u32 * 2, None) };
 @@ -384,10 +448,23 @@ impl Trace {
              if let Some((start, end)) = prev {
                  let _ = write!(
@@ -346,10 +345,10 @@ index 451fb80732507d4c5275d2ff7baecc116640df36..12cd3c64bb09435c6fa85f2320193a6d
          dependencies: true,
          pool: vk::QueryPool::null(),
 diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
-index 8b3e0573c6662fa59609e7a2347750bc17c2158e..ab59c6e2bb2c5969c2b6269a7bba4ef2e669f2b5 100644
+index 58f06f2f2405bae99f5570e9d685472c63750919..7da59b6e32ad5bb765d927a5b7f8220bba158526 100644
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -6400,8 +6400,7 @@ impl RenderCommandEncoder {
+@@ -7189,8 +7189,7 @@ impl RenderCommandEncoder {
                                      element: t.gpu_resource_id().index,
                                      alternate: t.second_resource_id().index,
                                      dimensions: [d.width, d.height],
@@ -359,7 +358,7 @@ index 8b3e0573c6662fa59609e7a2347750bc17c2158e..ab59c6e2bb2c5969c2b6269a7bba4ef2
                                          && t.two_plane(),
                                  })
                              })
-@@ -6413,6 +6412,25 @@ impl RenderCommandEncoder {
+@@ -7202,6 +7201,25 @@ impl RenderCommandEncoder {
          } else {
              None
          };
@@ -382,21 +381,21 @@ index 8b3e0573c6662fa59609e7a2347750bc17c2158e..ab59c6e2bb2c5969c2b6269a7bba4ef2
 +                region: [[0; 2]; 2],
 +            }
 +        });
-         let discards = compiled.discards();
          let writes_memory = draws.writes_memory;
          // Only extend the split run past ordinary colour draws. Other draws (including
-@@ -6663,6 +6681,10 @@ impl RenderCommandEncoder {
+         // executions, storage writes and shadow fetches) keep the old restart rule.
+@@ -7505,6 +7523,10 @@ impl RenderCommandEncoder {
          } else {
              [[0; 2]; 2]
          };
 +        let first_draw = first_draw.map(|mut draw| {
-+            draw.region = self.drawn_over(self.viewport_count.into());
++            draw.region = self.drawn_over(self.viewports.len());
 +            draw
 +        });
-         let building = (self.building.as_deref_mut())
-             .expect("an encoder holds its command buffer's recording until it ends");
+         let building = recording(&mut self.building);
          let uv_address = uv_probe.map(|probe| {
-@@ -7001,6 +7023,11 @@ impl RenderCommandEncoder {
+             if let Some((request, sites, bound, pipeline)) = probe {
+@@ -7844,6 +7866,11 @@ impl RenderCommandEncoder {
                      &address.to_le_bytes(),
                  );
              }
@@ -408,7 +407,7 @@ index 8b3e0573c6662fa59609e7a2347750bc17c2158e..ab59c6e2bb2c5969c2b6269a7bba4ef2
              // A draw by bits: each of its draws after its tests, its reference and, past the
              // first, whose bit is the one the push bytes hold, its bit.
              let bit_draws = bits
-@@ -7168,7 +7195,7 @@ impl RenderCommandEncoder {
+@@ -7961,7 +7988,7 @@ impl RenderCommandEncoder {
              building.pushes_lost();
          }
          if let Some(trace) = building.pass_trace() {
@@ -417,23 +416,11 @@ index 8b3e0573c6662fa59609e7a2347750bc17c2158e..ab59c6e2bb2c5969c2b6269a7bba4ef2
          }
          // An execution holds its records until the command buffer retires, a generated one its
          // layout and region too, which leaves the push bytes and the index buffer undefined.
-diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
-index b825486d2714666779ab09be3f7b9c804ee290f6..289ebf970ad34fa2f39cd5b63a4ab2648c2a35e4 100644
---- a/crates/metal2vulkan-runtime/src/tests/labels.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1431,6 +1431,7 @@ labels! {
-     TransientResolveRecorders = "transient_resolve_recorders",
-     TransientResolveSecondariesFreed = "transient_resolve_secondaries_freed",
-     TransientResolveSecondaryPool = "transient_resolve_secondary_pool",
-+    TwoPlaneClearScratch = "two_plane_clear_scratch",
-     TwoPlaneFourColorFetch = "two_plane_four_color_fetch",
-     TwoPlaneHandleEdge = "two_plane_handle_edge",
-     TwoPlaneHeapAlias = "two_plane_heap_alias",
 diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-index 8b3dd484c7e51f2c298bf455a59fa80a762e2072..235ce782875ae4ce3303bd729960484b04aaebe6 100644
+index e21dbcf2c82603ccb4665e03c0adad9ed77ddd0e..255be7ac5673fcb9643b1a01773300aa2413b9d3 100644
 --- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-@@ -226,6 +226,93 @@ mod on_device {
+@@ -265,6 +265,88 @@ mod on_device {
          );
      }
  
@@ -443,12 +430,8 @@ index 8b3dd484c7e51f2c298bf455a59fa80a762e2072..235ce782875ae4ce3303bd729960484b
 +    fn xr10_clear_can_discard_only_memoryless_scratch() {
 +        use crate::tests::command::on_device::{each_device_and_without, Without};
 +        use crate::{ScissorRect, StoreAction};
-+        let Some(groups) = library(&engine_dir().join("color_groups.ll")) else {
-+            return;
-+        };
-+        let Some(reads) = library(&engine_dir().join("fpv_swizzled_reads.ll")) else {
-+            return;
-+        };
++        let groups = library(&engine_dir().join("color_groups.ll"));
++        let reads = library(&engine_dir().join("fpv_swizzled_reads.ll"));
 +        let function = |name| {
 +            StageSource::Function(FunctionDescriptor::new(groups.function(name).unwrap()))
 +        };
@@ -457,8 +440,7 @@ index 8b3dd484c7e51f2c298bf455a59fa80a762e2072..235ce782875ae4ce3303bd729960484b
 +        pipeline.fragment = Some(function("cg_five"));
 +        pipeline.color_attachments[0] = Some(ColorAttachmentDescriptor::new(TWO));
 +        pipeline.color_attachments[1] = Some(ColorAttachmentDescriptor::new(format));
-+        let label = Label::TwoPlaneClearScratch;
-+        each_device_and_without(label, Without::FeedbackLoop, |name, _, device| {
++        each_device_and_without(Without::FeedbackLoop, |name, _, device| {
 +            let state = state(name, &device, &pipeline);
 +            let _indices = device.grant_indices(IndexClass::Texture, 1, 1).unwrap();
 +            let output = target(&device, 1);
@@ -504,7 +486,7 @@ index 8b3dd484c7e51f2c298bf455a59fa80a762e2072..235ce782875ae4ce3303bd729960484b
 +                });
 +                encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0).unwrap();
 +                encoder.end_encoding();
-+                run(name, &cb);
++                ran(name, &cb);
 +                (read(&output, 4), plane_bytes(name, &device, &reads, &output))
 +            };
 +            let (color, alpha) = render(false);

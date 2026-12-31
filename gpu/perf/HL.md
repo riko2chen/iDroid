@@ -1,5 +1,7 @@
 # Duo rendering experiments
 
+See the [upstream history](../../docs/duo-upstream.md) for PR dependencies and backports.
+
 The learning step belongs to the coding agent. The device runs the native implementation
 and reports evidence. No model runs in the guest. This follows Jiayi Weng's
 [Learning Beyond Gradients](https://github.com/Trinkle23897/learning-beyond-gradients/blob/main/learning-beyond-gradient.md)

@@ -12,10 +12,10 @@ Signed-off-by: Riko <symeonchen@gmail.com>
  1 file changed, 40 insertions(+), 3 deletions(-)
 
 diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
-index 91a46296a5cdab8de686d6dc172f7cbf425b56de..bf82780fb69e5029b38497f72f709363a1888598 100644
+index 7b4c00b1d645837edcbf314ada141b941c1256ca..95f53e4b318c1887058a2b378827de69ed6be230 100644
 --- a/crates/metal2vulkan-runtime/src/pass.rs
 +++ b/crates/metal2vulkan-runtime/src/pass.rs
-@@ -1106,12 +1106,30 @@ impl DiscardMask {
+@@ -1186,12 +1186,30 @@ impl DiscardMask {
  /// Passes with persistent output (stored directly or resolved) and discardable `Memoryless`
  /// colour, depth, or stencil attachments (`DontCare`, or `MultisampleResolve` whose resolve target
  /// is stored directly or copied out from the resolved image at encoder end). Excludes visibility
@@ -48,7 +48,7 @@ index 91a46296a5cdab8de686d6dc172f7cbf425b56de..bf82780fb69e5029b38497f72f709363
      let mut stored = false;
      let mut mask = DiscardMask::EMPTY;
      let check_attachment = |t: &Target,
-@@ -2236,7 +2254,7 @@ impl Pass {
+@@ -2511,7 +2529,7 @@ impl Pass {
              let mut safe = !self.resolving;
              if safe {
                  // Both paths check the actual store mask at begin time. A nonempty
@@ -57,7 +57,7 @@ index 91a46296a5cdab8de686d6dc172f7cbf425b56de..bf82780fb69e5029b38497f72f709363
                  let scratch = self.samples == vk::SampleCountFlags::TYPE_1
                      && self.depth.is_none()
                      && self.stencil.is_none();
-@@ -2870,6 +2888,15 @@ fn can_prune_xr10(planes: usize, first: Option<PixelFormat>) -> bool {
+@@ -3240,6 +3258,15 @@ fn can_prune_xr10(planes: usize, first: Option<PixelFormat>) -> bool {
      planes == 1 && first == Some(PixelFormat::RGB10A82PXR10)
  }
  
@@ -73,7 +73,7 @@ index 91a46296a5cdab8de686d6dc172f7cbf425b56de..bf82780fb69e5029b38497f72f709363
  /// Returns the new length of `Pass::colors` after dropping trailing unused `Memoryless`
  /// attachments outside `used`, keeping at least one attachment in the pass and stripping any
  /// newly exposed trailing holes.
-@@ -2960,6 +2987,16 @@ mod render_area_tests {
+@@ -3330,6 +3357,16 @@ mod render_area_tests {
          assert!(!can_prune_xr10(1, Some(PixelFormat::RGBA8Unorm)));
      }
  
