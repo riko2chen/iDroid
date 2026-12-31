@@ -58,6 +58,15 @@ class Evaluation(unittest.TestCase):
             self.assertNotEqual(a, gestures('validation', 5, case))
             self.assertEqual(len(a.split(',')), 12)
 
+    def test_cover_swipes_stay_below_floating_handle(self):
+        self.assertEqual(gestures('fixed', 345, 'inner-grids'), '')
+        for split in ['fixed', 'train', 'validation']:
+            for case in ['cover-home', 'cover-fold', 'cover-app-library']:
+                rows = gestures(split, 345, case).split(',')
+                self.assertEqual(len(rows), 12)
+                for row in rows:
+                    self.assertIn(int(row.split('/')[-1]), range(65, 79))
+
     def test_profiles(self):
         saved = {profiles.KERNEL: b'--p-cores\nSpringBoard\n', profiles.HOST: None}
         self.assertIn(b'--duo-adaptive-queue', profiles.profile('queue', saved)[profiles.KERNEL])

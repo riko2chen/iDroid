@@ -26,7 +26,13 @@ EXTRA = ['inner-settings', 'cover-settings', 'inner-settings-fold', 'cover-setti
 def gestures(split, seed, case):
     if 'settings' in case:
         return hl_interaction.settings_plan(split, seed, case.startswith('inner'))
+    cover = case.startswith('cover')
     if split == 'fixed':
+        # On the fitted cover the host's floating handle intercepts the
+        # standard 82%,58% start. Use the same lane as page navigation,
+        # and record this plan so old traces cannot be paired with it.
+        if cover:
+            return ','.join(['850/82/18/74', '850/18/82/74'] * 6)
         return ''
     # Independent streams: a held-out episode is not a prefix of a training run.
     rng = random.Random(f'{split}/{seed}/{case}/v1')
@@ -35,7 +41,7 @@ def gestures(split, seed, case):
     seq = []
     for ms in durations:
         edge = rng.randint(17, 32)
-        y = rng.randint(54, 78)
+        y = rng.randint(65 if cover else 54, 78)
         xr = 100 - edge
         if case.endswith('library') or ('grids' in case and rng.getrandbits(1)):
             xr, edge = edge, xr
