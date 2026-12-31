@@ -49,7 +49,6 @@ permissions:
 env:
   NDK_VERSION: 30.0.16248370
   XCODE_VERSION: "27.2"
-  ARCHIVEKIT_URL: https://github.com/Lakr233/libarchive.xcframework/releases/download/upstream.27cbc7827172.2/libarchive.xcframework.zip
 
 jobs:
   ios-kept:
@@ -83,15 +82,27 @@ jobs:
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           scripts/gpu-sources.sh reims-vgpu
-          # The daemon's pinned ArchiveKit 1.0.0 package fetches an XCFramework
-          # from release assets separately from its git checkout. Stage SwiftPM's
-          # artifact cache on Linux too. Xcode still checks the package manifest.
-          sha=573fa72ca53f0e623e1f26e3993a22a075b5dba91733ea8aaaa370b52d93537c
+          # A lockfile update can change the binary independently of SwiftNIO.
+          # Read the pinned manifest as data. Xcode checks the binary again.
+          repo=https://github.com/Lakr233/libarchive.xcframework
+          lock=guest/daemon/IDroidDaemon.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          rev=$(jq -er --arg repo "$repo.git" '.pins[] | select(.location == $repo) | .state.revision' "$lock")
+          [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+          manifest="$RUNNER_TEMP/archivekit"
+          git init --bare -q "$manifest"
+          git -C "$manifest" fetch --depth=1 --no-tags "$repo.git" "$rev"
+          git -C "$manifest" show "$rev:Package.swift" > "$manifest/Package.swift"
+          url=$(sed -nE 's/^[[:space:]]*url: "([^"]+)",?$/\1/p' "$manifest/Package.swift")
+          sha=$(sed -nE 's/^[[:space:]]*checksum: "([0-9a-f]+)",?$/\1/p' "$manifest/Package.swift")
+          [[ "$url" == "$repo/releases/download/"* &&
+             "${url#"$repo/releases/download/"}" =~ ^[A-Za-z0-9._-]+/libarchive\.xcframework\.zip$ ]]
+          [[ "$sha" =~ ^[0-9a-f]{64}$ ]]
           cache=build/daemon-swiftpm/artifacts
           mkdir -p "$cache"
           archive="$cache/libarchive.zip"
-          curl --fail --location --retry 3 --max-time 60 --output "$archive" "$ARCHIVEKIT_URL"
+          curl --fail --location --retry 3 --max-time 60 --output "$archive" "$url"
           echo "$sha  $archive" | sha256sum --check
+          printf '%s\n' "$url" > "$cache/libarchive.url"
           git archive -o mac.tar HEAD
           tar --exclude=.git -rf mac.tar work/src/reims-vgpu build/daemon-swiftpm
       - uses: actions/upload-artifact@v7
@@ -141,7 +152,8 @@ jobs:
           scripts/build-hooks.sh
           # Git's tar header cannot store SwiftPM's long basename.
           cache=build/daemon-swiftpm/artifacts
-          mv "$cache/libarchive.zip" "$cache/${ARCHIVEKIT_URL//[^a-zA-Z0-9]/_}"
+          url=$(cat "$cache/libarchive.url")
+          mv "$cache/libarchive.zip" "$cache/${url//[^a-zA-Z0-9]/_}"
           IDROID_DAEMON_PACKAGE_CACHE="$PWD/build/daemon-swiftpm" scripts/build-daemon.sh
       - name: CarPlay display encoder tests
         run: source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/scripts/test-ftvc.sh
