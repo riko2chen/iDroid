@@ -487,6 +487,7 @@ struct Slot {
 };
 struct Timing {
   int64_t expected, deadline, submitted, period;
+  int trace;
   int acquire;  // owned only if submitted != 0 and acquire >= 0
 };
 enum { kSlots = 16 };
@@ -551,7 +552,7 @@ static struct Timing timeline_target(ASurfaceTransaction* t, int64_t not_before)
         s.expected < not_before || s.expected - not_before > 3 * period / 4 ||
         s.deadline <= 0 || s.deadline >= s.expected || s.expected < now || s.id < 0) continue;
     if (now < s.deadline) g_timeline.set(t, s.id);
-    return (struct Timing){s.expected, s.deadline, 0, period, -1};
+    return (struct Timing){.expected = s.expected, .deadline = s.deadline, .period = period, .acquire = -1};
   }
   return (struct Timing){0};
 }
@@ -609,13 +610,16 @@ static void* glass_main(void* arg) {
       if (ready > 0 && (p.revents & POLLIN)) glass_ns = fence_time(frame.fence);
       close(frame.fence);
     }
-    int64_t ready = frame.timing.submitted;
+    int64_t ready = frame.timing.submitted, signal = 0;
     if (frame.timing.submitted && frame.timing.acquire >= 0) {
-      const int64_t signal = fence_time(frame.timing.acquire);
+      signal = fence_time(frame.timing.acquire);
       close(frame.timing.acquire);
       if (!signal) ready = 0;
       else if (signal > ready) ready = signal;
     }
+    if (frame.timing.trace)
+      LOGI("display-ready: seq=%u submit=%lld signal=%lld latch=%lld glass=%lld", frame.seq,
+           (long long)frame.timing.submitted, (long long)signal, (long long)frame.latch_ns, (long long)glass_ns);
     // With no time of the panel's, the frame was shown all the same: the host says so with none.
     int64_t lead_ns = glass_ns > frame.latch_ns ? glass_ns - frame.latch_ns : 0;
     if (lead_ns > 100000000LL) lead_ns = 0;
@@ -684,7 +688,6 @@ struct Shown {
   int replaced;
   uint32_t seq;
   struct Timing timing;
-  int trace;
   int timed;            // the host asks when frame `seq` is on the glass
   struct Layer* layer;  // held
 };
@@ -699,7 +702,7 @@ static void on_complete(void* context, ASurfaceTransactionStats* stats) {
     // A frame SurfaceFlinger never took (a later one replaced it first) has no latch time,
     // and was never on the glass.
     const int64_t latch_ns = ASurfaceTransactionStats_getLatchTime(stats);
-    if (shown->trace && latch_ns <= 0) LOGI("display-unlatched: seq=%u", shown->seq);
+    if (shown->timing.trace && latch_ns <= 0) LOGI("display-unlatched: seq=%u", shown->seq);
     const int fence = ASurfaceTransactionStats_getPresentFenceFd(stats);
     if (latch_ns > 0) glass_wait(shown->generation, shown->seq, latch_ns, fence, shown->timing);
     else {
@@ -992,6 +995,7 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
     const int timed = (flags & kDisplayGlassTime) != 0;
     struct Timing timing = {0};
     if (timed && (flags & kDisplayTimeline)) timing = timeline_target(t, not_before_ns);
+    timing.trace = flags & kDisplayTrace;
     if (timed && (timing.period || (flags & kDisplayMeasure))) {
       // Keep our own descriptor: setBuffer takes the original. Read its
       // signal time on the present worker without blocking the listener.
@@ -1012,7 +1016,6 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
           shown->seq = seq;
           shown->timing = timing;
           shown->timed = timed;
-          shown->trace = flags & kDisplayTrace;
           shown->layer = g_layer;
           ++g_layer->holds;
           ASurfaceTransaction_setOnComplete(t, shown, on_complete);
@@ -1027,7 +1030,6 @@ static void apply(AHardwareBuffer* buffer, uint32_t width, uint32_t height, int 
       shown->replaced_seq = g_on_screen_seq;
       shown->seq = seq;
       shown->timed = timed;
-      shown->trace = flags & kDisplayTrace;
       shown->layer = g_layer;
       ++g_layer->holds;
       ASurfaceTransaction_setOnComplete(t, shown, on_complete);
@@ -1160,6 +1162,7 @@ static void serve(int fd) {
       int64_t not_before_ns = id && timed_ns && timed_seq == p.c ? timed_ns : 0;
       if (not_before_ns < t0 - 1000000000LL || not_before_ns > t0 + 250000000LL) not_before_ns = 0;
       timed_ns = 0;
+      const int64_t received = t0;
       int skip = not_before_ns ? 0 : superseded(fd);
       t0 = mono_ns();
       pthread_mutex_lock(&g_lock);
@@ -1180,8 +1183,8 @@ static void serve(int fd) {
         release_frame(generation, p.c, fence, (p.d & kDisplayReleaseFences) != 0);
       }
       if (p.d & kDisplayTrace)
-        LOGI("display-trace: seq=%u start=%lld end=%lld skip=%d had=%d", p.c, (long long)t0,
-             (long long)mono_ns(), skip, had_frame);
+        LOGI("display-trace: seq=%u start=%lld end=%lld skip=%d had=%d received=%lld", p.c, (long long)t0,
+             (long long)mono_ns(), skip, had_frame, (long long)received);
       // ADPF, every call of it made here on the listener: it created the session, it retargets
       // the panel's rate, and it reports the work this frame took (the copy's apply, or the
       // release handed off). Android 13's updateTargetWorkDuration clears the same sample

@@ -483,6 +483,13 @@ uncertain swap attribution and log rotation can leave other frames untimed.
 All intervals are in ms. `total` spans swap enqueue to presentation,
 `latency` host send to presentation, `transit` send to the later of submission
 and acquire fence signal, and `apply` listener processing after pacing.
+For consecutive deliveries with confirmed acquire and present signals,
+the send-to-ready means split the same frames into receipt (`receive`),
+listener pacing (`pace`), transaction preparation up to the submission
+marker (`prepare`), remaining wait overlapping the preceding acquire
+fence (`overlap`) and remaining wait after it (`tail`). These five
+non-overlapping intervals add up on that subset. The GPU can be working
+during any of them. A fence signals completion, not when work started.
 Rate groups use the last reported display rate at send. They exclude unknown
 initial rates and gaps across mode changes. The rate can change again before
 presentation. Use the whole-run SurfaceFlinger result with tracing off to
@@ -558,7 +565,12 @@ each sampled command buffer containing such an encoder once, including
 its other operations. XR10-pair sums the two timed XR10 intervals when
 the buffer has exactly two full-canvas XR10 passes on the same slot-zero
 texture ID, first Clear+Store then Load+Store. Other work can intervene.
-The slot counts exclude the separate alpha plane. An XR10 target in
+The two durations are also reported as `pair-first` and `pair-reload`.
+For ordered calibrated timestamps the same buffer reports recording to
+commit (`pair-record`), commit to scheduled (`pair-submit`) and scheduled
+to GPU start (`pair-to-gpu`). The latter includes waits for earlier GPU
+work and dependencies. Do not assign a sampled buffer to a swap by
+proximity alone. The slot counts exclude the separate alpha plane. An XR10 target in
 slot zero with just one extra plane can keep both planes while unused
 trailing Memoryless colours are removed. For a single-sample XR10
 Load+Store pass with a scratch colour still in use, the final store

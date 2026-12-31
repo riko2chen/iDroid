@@ -47,3 +47,28 @@ class Glass(unittest.TestCase):
         self.assertIsNone(result['matched'])
         with self.assertRaises(ValueError):
             collect(lines * 2)
+
+    def test_readiness_split_uses_only_consecutive_signals_in_one_window(self):
+        rows = []
+        for seq, sent, signal in [(1, 1, 14), (2, 10, 20), (4, 30, 34), (5, 37, 38)]:
+            if seq in (1, 4):
+                rows.append(f'the display: live refresh {120 if seq == 1 else 60}.0 Hz')
+            ns = (sent + 20) * 1000000
+            rows.extend([
+                f'delivery: seq={seq} swap={seq} sent={sent * 1000000}',
+                f'display-trace: seq={seq} start={(sent + 2) * 1000000} end={(sent + 4) * 1000000} '
+                f'skip=0 had=1 received={(sent + 1) * 1000000}',
+                f'display-ready: seq={seq} submit={(sent + 3) * 1000000} signal={signal * 1000000} '
+                f'latch=1 glass={ns}',
+                f'glass: seq={seq} swap={seq} ns={ns} lead=0 ready_age=0',
+            ])
+        groups, *feedback = collect(rows)
+        data = measure([g for _, g in groups], *feedback)
+        for k in ('receive', 'pace', 'prepare'):
+            self.assertEqual(data[k], [1, 1])
+        self.assertEqual(data['overlap'], [1, 0])
+        self.assertEqual(data['tail'], [6, 0])
+        # A missing fence or mismatched present time cannot create a pair.
+        groups, *feedback = collect([s.replace('signal=14000000', 'signal=0')
+                                    .replace('latch=1 glass=57000000', 'latch=1 glass=0') for s in rows])
+        self.assertFalse(measure([g for _, g in groups], *feedback)['tail'])

@@ -26,6 +26,18 @@ class PassTrace(unittest.TestCase):
         self.assertEqual(times['XR10-pair'], [6])
         self.assertEqual(times['XR10-buffer'], [9] * 5)
 
+    def test_only_ordered_pair_timestamps_count(self):
+        row = ('m2v-passes start=6000000 ns=7000000 truncated=false recording=1000000 '
+               'commit=2000000 scheduled=4000000 retiring=14000000 '
+               'R10x20/0#1,RGB10A82PXR10,Private,Clear+Store>1+0@0=3000000 '
+               'R10x20/0#1,RGB10A82PXR10,Private,Load+Store>0+0@0=2000000')
+        times, counts = analyze([row, row.replace('scheduled=4', 'scheduled=7')], '10x20')
+        self.assertEqual(times['pair-record'], [1])
+        self.assertEqual(times['pair-submit'], [2])
+        self.assertEqual(times['pair-to-gpu'], [2])
+        self.assertEqual(times['pair-reload'], [2, 2])
+        self.assertEqual(counts['invalid-timeline'], 1)
+
     def test_missing_timestamps_are_not_zero(self):
         header = 'm2v-passes start=? ns=? truncated=false '
         draw = 'R10x20/0#99,RGBA8Unorm,Private,DontCare+Store>2+0@0='

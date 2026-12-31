@@ -9,6 +9,7 @@ import statistics
 from duo_cadence import p95
 
 HEADER = re.compile(r'm2v-passes start=(?:\?|\d+) ns=(\?|\d+) truncated=false ')
+SCHEDULE = re.compile(r'start=(\d+) ns=\d+ truncated=false recording=(\d+) commit=(\d+) scheduled=(\d+) retiring=(\d+)')
 PASS = re.compile(r' (R\d+x\d+)(/\S+?)@(\d+)=(\d+|\?)(?=\s|$)')
 SLOT = re.compile(r'/(\d+)#\d+,([^,/]+),')
 
@@ -46,6 +47,18 @@ def analyze(lines, canvas):
             if (len(xr) == 2 and xr[0][0] == xr[1][0]
                     and xr[0][1] == 'Clear+Store' and xr[1][1] == 'Load+Store'
                     and all(ns != '?' for _, _, ns in xr)):
+                times['pair-first'].append(int(xr[0][2]) / 1e6)
+                times['pair-reload'].append(int(xr[1][2]) / 1e6)
+                # Calibrated GPU start shares the host timeline. Scheduling is
+                # an earlier CPU marker, so the interval also includes dependencies.
+                if stamps := SCHEDULE.search(line):
+                    start, record, commit, scheduled, retired = map(int, stamps.groups())
+                    if 0 < record <= commit <= scheduled <= start <= retired:
+                        times['pair-record'].append((commit - record) / 1e6)
+                        times['pair-submit'].append((scheduled - commit) / 1e6)
+                        times['pair-to-gpu'].append((start - scheduled) / 1e6)
+                    else:
+                        counts['invalid-timeline'] += 1
                 times['XR10-pair'].append(sum(int(ns) for _, _, ns in xr) / 1e6)
     return times, counts
 
