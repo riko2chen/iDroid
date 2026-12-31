@@ -3299,6 +3299,7 @@ Composer g_composer;
 
 std::mutex g_swaps_lock;
 std::condition_variable g_swaps_changed;
+std::condition_variable g_swaps_drained;
 std::deque<Swap> g_swaps;
 int g_swaps_pid = 0;  // the process whose thread shows them
 
@@ -3376,6 +3377,7 @@ void* show_swaps(void*) {
       }
       swap = std::move(g_swaps.front());
       g_swaps.pop_front();
+      if (g_duo_cover_relay && g_swaps.size() == 1) g_swaps_drained.notify_all();
       superseded_evented =
           !g_front_on_host.load() &&
           last_present_ms != 0 &&
@@ -3630,7 +3632,22 @@ void swap_end(Swap swap) {
       g_swaps.pop_back();
     }
   }
+  // Backpressure only after enqueue. A worker can already start the GPU wait.
+  // Resume at one queued swap or after two periods. Never discard a producer fence or
+  // block indefinitely if the caller must do more work to signal that fence.
+  const bool pace_inner = g_frame_pace && g_duo_inner_relay && g_duo_cover_relay && hostlink::g_refresh_hz == 120 &&
+      swap.display == 1 && swap.presentable && !is_eventless_swap(swap) && !Composer::composes(swap) &&
+      !g_swaps.empty() && g_swaps.back().display == 1 && !g_swaps.back().blank &&
+      g_front_on_host.load() && g_displays->shown.load() == 1 && g_displays->hinged.load() == 1 &&
+      g_displays->on[1].load() && !g_displays->fresh[1].load();
   g_swaps.push_back(std::move(swap));
+  if (pace_inner) {
+    g_swaps_changed.notify_all();
+    g_swaps_drained.wait_for(hold, std::chrono::nanoseconds(2000000000ull / 120), [] {
+      return g_swaps.size() <= 1 || g_displays->hinged.load() != 1;
+    });
+    return;
+  }
   hold.unlock();
   g_swaps_changed.notify_all();
   release_swaps(dropped);
@@ -3731,6 +3748,7 @@ void reset_after_fork() {
   g_matching.clear();
   g_interest.clear();
   new (&g_swaps_changed) std::condition_variable();
+  new (&g_swaps_drained) std::condition_variable();
   // (Left, not cleared: the references their layers hold are the parent's to give back.)
   new (&g_swaps) std::deque<Swap>();
   g_swaps_pid = 0;

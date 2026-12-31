@@ -458,6 +458,13 @@ These are elapsed times including waits. Use SurfaceFlinger separately for
 actual presentation intervals. For a reader control set `--env` and
 `IDROID_PRESENT_RING=0` on separate lines in the host arguments.
 
+On the dual relay at 120 Hz, an evented inner GPU swap behind another
+inner swap can delay the producer's return until only one swap is queued.
+This wait is bounded to two periods. It leaves the consumer free to run,
+preserves fence ordering and does not drop frames. `--no-frame-pace`
+also disables this backpressure. The timeout is not a bound on queue
+latency when GPU work or system scheduling stalls.
+
 The compositor's render passes per posted command buffer, GPU time per
 completed buffer, and mean swap wait and copy times come from separate log
 intervals that can overlap the start and end of the run.

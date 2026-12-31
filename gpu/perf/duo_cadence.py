@@ -23,9 +23,10 @@ def sample(lines, display):
             if panel != display:
                 last = None
                 continue
-            if last and swap == last[0] + 1 and submit > last[1] and request > last[2]:
+            if last and swap == last[0] + 1 and submit > last[1]:
                 result['submit'].append((submit - last[1]) / TICKS_PER_MS)
-                result['request'].append((request - last[2]) / TICKS_PER_MS)
+                if request > last[2]:
+                    result['request'].append((request - last[2]) / TICKS_PER_MS)
             last = swap, submit, request
         match = FRAME.search(line)
         if match:
