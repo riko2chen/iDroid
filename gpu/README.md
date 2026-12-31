@@ -432,6 +432,11 @@ SurfaceView canvas fallback. Confirm the GPU host reports deliveries on
 the selected screen before using the GPU measurements. Duo samples the
 rolling history during each swipe and de-duplicates the overlap. The
 elapsed time includes the pauses between swipes.
+An optional second argument selects a 420, 850 (default) or 1350 ms
+swipe over the same distance. Compare equal durations between builds.
+On the Duo cover, changing only the swipe speed moved the most frequent
+requested interval between 8.33, 12.5 and 16.67 ms. Use the kernel
+trace to check requested cadence separately from actual presentation.
 
 On the V2436A the Duo preset uses one fixed GPU drawable for both displays.
 The app places it by the active panel aspect. Only matching IOSurfaces
@@ -537,7 +542,11 @@ the buffer has exactly two full-canvas XR10 passes on the same slot-zero
 texture ID, first Clear+Store then Load+Store. Other work can intervene.
 The slot counts exclude the separate alpha plane. An XR10 target in
 slot zero with just one extra plane can keep both planes while unused
-trailing Memoryless colours are removed. RGBA8 groups full-size 8-bit passes by format,
+trailing Memoryless colours are removed. For a single-sample XR10
+Load+Store pass with a scratch colour still in use, the final store
+can discard that colour if the ordinary Memoryless checks allow it.
+Both persistent planes still store. Interrupted passes retain the
+scratch data until the final draw. RGBA8 groups full-size 8-bit passes by format,
 which alone does not identify the final display pass. Do not add these
 percentiles together. Compare at the same thermal status and check
 presentation separately with tracing off. Remove the added arguments

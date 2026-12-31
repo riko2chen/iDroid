@@ -5,9 +5,13 @@
 set -euo pipefail
 case ${1:-home} in
     home|widgets|duo-inner|duo-cover-gpu|duo-cover) ;;
-    *) echo "usage: $0 [home|widgets|duo-inner|duo-cover-gpu|duo-cover]" >&2; exit 2 ;;
+    *) echo "usage: $0 [home|widgets|duo-inner|duo-cover-gpu|duo-cover] [420|850|1350]" >&2; exit 2 ;;
 esac
-adb shell -T sh -s "${1:-home}" <<'ANDROID' | awk '
+case ${2:-850} in
+    420|850|1350) ;;
+    *) echo "expected a drag duration of 420, 850 or 1350 ms" >&2; exit 2 ;;
+esac
+adb shell -T sh -s "${1:-home}" "${2:-850}" <<'ANDROID' | awk '
 $1 == "cover" { cover = 1; next }
 # SurfaceFlinger keeps a short rolling history. Only count new presentations.
 $1 == "battery" { printf "Battery temperature %.1f C\n", $2 / 10 }
@@ -87,20 +91,23 @@ h=${size#*x}
 file=files/gpu-host.log
 case "$1" in duo-*) file=files/duo/gpu-host.log ;; esac
 log() { run-as dev.idroid.panel "$@" "$file"; }
+duration=$2
 drag() {
     dumpsys window | grep mCurrentFocus | grep -qE 'dev[.]idroid[.]panel/(dev[.]idroid[.]panel)?[.]MainActivity' ||
         { echo "iDroid lost focus" >&2; exit 1; }
     if [ "$sample_duo" = 0 ]; then
-        input swipe "$1" "$y" "$2" "$y" 850
+        input swipe "$1" "$y" "$2" "$y" "$duration"
         return
     fi
     # Some panels keep only 64 refreshes (533 ms at 120 Hz). Sample
     # during the swipe so a fast producer cannot roll out of history.
-    input swipe "$1" "$y" "$2" "$y" 850 &
+    input swipe "$1" "$y" "$2" "$y" "$duration" &
     pid=$!
-    for sample in 1 2; do
+    samples=$((duration / 330))
+    while [ "$samples" -gt 0 ]; do
         sleep 0.33
         latency present
+        samples=$((samples - 1))
     done
     wait "$pid"
     latency present

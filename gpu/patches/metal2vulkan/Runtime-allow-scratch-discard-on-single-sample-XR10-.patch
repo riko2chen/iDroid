@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Wed, 30 Dec 2026 17:51:04 -0800
+Subject: [PATCH] Runtime: allow scratch discard on single-sample XR10 reloads
+
+Keep slot zero and its sole alpha plane stored. Let the existing uninterrupted final-store and render-area checks handle Memoryless scratch colours. Reject resolves, queries, layers, depth, stencil and source stand-ins.
+
+Upstream-Status: Pending
+Signed-off-by: Riko <symeonchen@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/pass.rs | 43 +++++++++++++++++++++++--
+ 1 file changed, 40 insertions(+), 3 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index 91a46296a5cdab8de686d6dc172f7cbf425b56de..bf82780fb69e5029b38497f72f709363a1888598 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1106,12 +1106,30 @@ impl DiscardMask {
+ /// Passes with persistent output (stored directly or resolved) and discardable `Memoryless`
+ /// colour, depth, or stencil attachments (`DontCare`, or `MultisampleResolve` whose resolve target
+ /// is stored directly or copied out from the resolved image at encoder end). Excludes visibility
+-/// queries, late stores, source stand-ins/YCbCr, layered rendering, and extra planes. An
++/// queries, late stores, source stand-ins/YCbCr, layered rendering, and unverified planes. An
+ /// interrupted encoder must retain every attachment in memory until resumed draws finish.
+ pub(crate) fn discardable(pass: &Pass, desc: &RenderPassDescriptor) -> DiscardMask {
+-    if pass.layers != 1 || !pass.planes.is_empty() || desc.visibility_result_buffer.is_some() {
++    if pass.layers != 1 || desc.visibility_result_buffer.is_some() {
+         return DiscardMask::EMPTY;
+     }
++    // For an XR10 reload the mask can name only ordinary scratch slots:
++    // slot zero stores, and the appended alpha is outside pass.colors.
++    // Interrupted passes keep full stores until the last draw.
++    if !pass.planes.is_empty() {
++        let first = pass.colors.first().and_then(Option::as_ref);
++        let format = first.map(|t| t.texture.descriptor().pixel_format);
++        let first = &desc.color_attachments[0];
++        if !xr10_reload(pass.planes.len(), format, first.load_action, first.store_action)
++            || pass.samples != vk::SampleCountFlags::TYPE_1
++            || pass.depth.is_some()
++            || pass.stencil.is_some()
++            || pass.resolving
++            || pass.planes[0].stand_in.is_some()
++            || pass.planes[0].ycbcr.is_some()
++        {
++            return DiscardMask::EMPTY;
++        }
++    }
+     let mut stored = false;
+     let mut mask = DiscardMask::EMPTY;
+     let check_attachment = |t: &Target,
+@@ -2236,7 +2254,7 @@ impl Pass {
+             let mut safe = !self.resolving;
+             if safe {
+                 // Both paths check the actual store mask at begin time. A nonempty
+-                // discard mask excludes extra planes, layers, copies and visibility queries.
++                // discard mask excludes layers, source copies and visibility queries.
+                 let scratch = self.samples == vk::SampleCountFlags::TYPE_1
+                     && self.depth.is_none()
+                     && self.stencil.is_none();
+@@ -2870,6 +2888,15 @@ fn can_prune_xr10(planes: usize, first: Option<PixelFormat>) -> bool {
+     planes == 1 && first == Some(PixelFormat::RGB10A82PXR10)
+ }
+ 
++fn xr10_reload(
++    planes: usize,
++    first: Option<PixelFormat>,
++    load: LoadAction,
++    store: StoreAction,
++) -> bool {
++    can_prune_xr10(planes, first) && load == LoadAction::Load && store == StoreAction::Store
++}
++
+ /// Returns the new length of `Pass::colors` after dropping trailing unused `Memoryless`
+ /// attachments outside `used`, keeping at least one attachment in the pass and stripping any
+ /// newly exposed trailing holes.
+@@ -2960,6 +2987,16 @@ mod render_area_tests {
+         assert!(!can_prune_xr10(1, Some(PixelFormat::RGBA8Unorm)));
+     }
+ 
++    #[test]
++    fn xr10_reload_keeps_both_persistent_planes() {
++        let xr = Some(PixelFormat::RGB10A82PXR10);
++        assert!(xr10_reload(1, xr, LoadAction::Load, StoreAction::Store));
++        assert!(!xr10_reload(1, xr, LoadAction::Clear, StoreAction::Store));
++        assert!(!xr10_reload(1, xr, LoadAction::Load, StoreAction::DontCare));
++        assert!(!xr10_reload(2, xr, LoadAction::Load, StoreAction::Store));
++        assert!(!xr10_reload(1, None, LoadAction::Load, StoreAction::Store));
++    }
++
+     #[test]
+     fn pruned_color_len_drops_only_unused_trailing_memoryless() {
+         // [Private, Memoryless, Memoryless]

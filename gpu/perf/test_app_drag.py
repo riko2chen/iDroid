@@ -10,14 +10,14 @@ SCRIPT = Path(__file__).with_name("app-drag.sh")
 
 
 class AppDragTest(unittest.TestCase):
-    def measure(self, after, before="", layer="iDroid panel#42", mode="home"):
+    def measure(self, after, before="", layer="iDroid panel#42", mode="home", duration=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             # Run the device heredoc locally. The first swipe changes the snapshot.
             for name, body in {
                 "adb": 'shift 2; exec "$@"',
                 "wm": 'echo "Physical size: 1080x1920"',
-                "input": "touch dragged",
+                "input": 'echo "$6" >> durations; touch dragged',
                 "sleep": "exit 0",
                 "dumpsys": """
 case "$1 $2" in
@@ -42,11 +42,20 @@ fi""",
             (root / "before").write_text(before)
             (root / "after").write_text(after)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], LAYER=layer, LC_ALL="C")
-            result = subprocess.run(["bash", str(SCRIPT.resolve()), mode], cwd=tmp, env=env,
+            args = ["bash", str(SCRIPT.resolve()), mode]
+            if duration is not None:
+                args.append(str(duration))
+            result = subprocess.run(args, cwd=tmp, env=env,
                                     capture_output=True, text=True, timeout=10, check=True)
+            self.assertEqual((root / "durations").read_text().splitlines(), [str(duration or 850)] * 12)
             if mode != "duo-cover":
                 self.assertIn("110 frames in 2.00 s, 55.0 FPS delivered to the app", result.stdout)
             return result.stdout
+
+    def test_duo_swipe_speeds(self):
+        for duration in (420, 1350):
+            self.measure("1 20000000 19000000\n1 30000000 29000000\n",
+                         mode="duo-cover-gpu", duration=duration)
 
     def test_repeated_buffer(self):
         output = self.measure("""1 20000000 19000000
