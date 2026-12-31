@@ -78,9 +78,9 @@ transition() {
     focused
     echo "@@ finished"
 }
-transition open input tap "$tap_x" "$tap_y"
+if [ "$action" != exit_only ]; then transition open input tap "$tap_x" "$tap_y"; fi
 case "$action" in
-  back) transition exit input keyevent KEYCODE_BACK ;;
+  back|exit_only) transition exit input keyevent KEYCODE_BACK ;;
   swipe) transition exit input swipe "$exit_x1" "$exit_y1" "$exit_x2" "$exit_y2" "$exit_ms" ;;
 esac
 """

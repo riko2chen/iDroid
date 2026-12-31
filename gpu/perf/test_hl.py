@@ -1,0 +1,87 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import copy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import hl_metrics as metrics
+import hl_profile as profiles
+from hl_review import compare
+from hl_trial import gestures, telemetry
+
+
+class Evaluation(unittest.TestCase):
+    def test_distinct_intervals_and_tail(self):
+        v = metrics.presented([1, 1, 0, 2**63 - 1, 10000001, 30000001])
+        self.assertEqual(v['gap_ms']['p50'], 15)
+        self.assertEqual(v['low1'], 50)
+        self.assertEqual(v['fps'], 66.67)
+        with self.assertRaises(ValueError):
+            metrics.presented([0, 1, 1])
+        self.assertEqual(metrics.union([(3, 7), (2, 4), (6, 7), (8, 15)], 3, 10), 6)
+
+    def test_whole_input_window(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'present.log'
+            trace = ('input_start 10000000\ninput_end 110000000\n'
+                     'sf: ns=60000000\nsf: ns=50000000\nsf: ns=60000000\n')
+            path.write_text(trace)
+            m = metrics.analyze(path, None, None, False)
+            self.assertEqual(m['window_fps'], 20)
+            self.assertEqual(m['fps'], 100)
+            self.assertEqual(m['command_to_first_ms'], 40)
+            path.write_text(trace + 'sf: ns=50000\n')
+            with self.assertRaises(ValueError):
+                metrics.analyze(path, None, None, True)
+
+    def test_partial_probes_are_not_per_frame_cost(self):
+        lines = ['frame: op=swap id=1 swap_ns=10 id=2 swap=3 a state=drawn ok',
+                 'm2v-passes start=20 ns=10 truncated=false recording=1 commit=2 scheduled=3 retiring=31 '
+                 'R5x5/0#1,RGB10A82PXR10,Private,Clear+Store>1+0@0=9',
+                 'frame: op=swap id=1 swap_ns=32 id=2 swap=4 a state=drawn ok']
+        self.assertEqual(metrics.gpu(lines, '5x5')['xr10_per_swap'], 1)
+        lines[1] += ' uvdraw=1'
+        self.assertNotIn('busy_ms', metrics.gpu(lines, '5x5'))
+
+    def test_area_bounds(self):
+        entry = ' xr10area=1:baseline:0,0,64x64:0,0,64x64:0,0,32x32'
+        m = metrics.area_totals([entry])
+        self.assertEqual(m['actual_saved_px'], 0)
+        self.assertEqual(m['raw_possible_px'], 3072)
+        with self.assertRaises(ValueError):
+            metrics.area_totals([entry.replace(':0,0,64x64:', ':0,0,8x8:', 1)])
+
+    def test_splits(self):
+        for case in ['inner-grids', 'cover-home', 'inner-settings']:
+            a = gestures('train', 5, case)
+            self.assertEqual(a, gestures('train', 5, case))
+            self.assertNotEqual(a, gestures('validation', 5, case))
+            self.assertEqual(len(a.split(',')), 12)
+
+    def test_profiles(self):
+        saved = {profiles.KERNEL: b'--p-cores\nSpringBoard\n', profiles.HOST: None}
+        self.assertIn(b'--duo-adaptive-queue', profiles.profile('queue', saved)[profiles.KERNEL])
+        self.assertIn(b'IDROID_CA_DEMAND_POLICY=1', profiles.profile('ca', saved)[profiles.KERNEL])
+        self.assertIsNone(profiles.profile('clean', saved)[profiles.HOST])
+        with self.assertRaises(ValueError):
+            profiles.profile('baseline', profiles.profile('queue', saved))
+        self.assertEqual(telemetry(['Thermal Status: 0', '   temperature: 341', '  20 40']),
+                         dict(thermal=0, battery_c=34.1, kgsl_last_window_pct=50))
+
+    def test_layout_overrides_fps(self):
+        row = dict(result='measured', screenshots=[dict(issues=['blank Calendar'])],
+                   metrics=dict(window_fps=40))
+        faster = copy.deepcopy(row)
+        faster['metrics']['window_fps'] = 120
+        self.assertIn('layout veto', compare(row, faster)[0])
+
+    def test_deadline_identity_and_epochs(self):
+        one = 'duo cadence: display=1 swap=22 submitted=120000 requested=144000'
+        two = 'duo cadence: display=0 swap=23 submitted=240000 requested=288000'
+        start = {22: 1000000000, 23: 1000000000}
+        sent = {22: 1001500000, 23: 1000900000}
+        sample = metrics.cadence([one, two], 1, start, sent)
+        self.assertEqual(sample['lead_ms']['p50'], 1)
+        self.assertEqual(sample['late_before_delivery'], 1)
+        self.assertEqual(sample['joined'], 1)
+        self.assertEqual(metrics.cadence([one, one], 1, start, sent)['joined'], 0)

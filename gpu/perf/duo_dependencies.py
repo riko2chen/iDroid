@@ -22,7 +22,32 @@ def classify(line, canvas):
     a, b = keys
     if ',Clear+Store>' not in spans[a][0] or ',Load+Store>' not in spans[b][0]:
         return
+    return _edge(spans, DEP.findall(line), a, b)
+
+
+def reloads(line, canvas):
+    """Every consecutive XR10 producer/reload pair, even in 4+ stage frames.
+
+    Pairs can overlap at a reload. Their durations must never be added.
+    Unknown attachments, missing dependencies and truncation are not proof of independence.
+    """
+    if 'm2v-passes ' not in line or ' truncated=false ' not in line:
+        return
+    spans = SPAN.findall(line)
     deps = DEP.findall(line)
+    last = None
+    for i, (label, _, _) in enumerate(spans):
+        if not label.startswith('R' + canvas + '/0#') or ',RGB10A82PXR10,' not in label.split('/')[1]:
+            continue
+        if ',Load+Store>' in label:
+            if last is None:
+                yield 'unknown producer', None
+            else:
+                yield _edge(spans, deps, last, i)
+        last = i if ',Load+Store>' in label or ',Clear+Store>' in label else None
+
+
+def _edge(spans, deps, a, b):
     if len(deps) != len(spans):
         return 'incomplete', None
     root = int(deps[a][0])
@@ -65,6 +90,7 @@ def classify(line, canvas):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--all-reloads', action='store_true')
     parser.add_argument('canvas')
     parser.add_argument('logs', nargs='+', type=Path)
     args = parser.parse_args()
@@ -73,8 +99,10 @@ def main():
     for path in args.logs:
         with path.open(errors='replace') as f:
             for line in f:
-                result = classify(line, args.canvas)
-                if result:
+                results = reloads(line, args.canvas) if args.all_reloads else [classify(line, args.canvas)]
+                for result in results:
+                    if result is None:
+                        continue
                     kind, row = result
                     counts[kind] += 1
                     if row:

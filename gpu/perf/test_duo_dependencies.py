@@ -27,3 +27,14 @@ class Dependencies(unittest.TestCase):
             self.assertEqual(classify(row, '10x20')[0], 'incomplete')
         self.assertEqual(classify(ROW.replace('dep=53', 'dep=52').replace('r52.1', 'r70.1'), '10x20')[0], 'reused target')
         self.assertIsNone(classify(ROW.replace('false', 'true'), '10x20'))
+
+    def test_multiple_reloads(self):
+        from duo_dependencies import reloads
+        head, tail = ROW.split(' dep=', 1)
+        extra = head[head.rindex(' R10x20'):]
+        row = head + extra * 2 + ' dep=' + tail + ' dep=51:1:0:0 dep=88:1:0:0'
+        self.assertIsNone(classify(row, '10x20'))
+        self.assertEqual([k for k, _ in reloads(row, '10x20')],
+                         ['chain', 'unresolved', 'different or unknown target'])
+        self.assertEqual(list(reloads(row.replace('false', 'true'), '10x20')), [])
+        self.assertEqual(list(reloads(head, '10x20')), [('incomplete', None)])

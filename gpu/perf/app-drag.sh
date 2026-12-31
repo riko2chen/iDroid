@@ -11,7 +11,17 @@ case ${2:-850} in
     420|850|1350) ;;
     *) echo "expected a drag duration of 420, 850 or 1350 ms" >&2; exit 2 ;;
 esac
-adb shell -T sh -s "${1:-home}" "${2:-850}" <<'ANDROID' | awk '
+# A replay may supply a comma-separated sequence of duration/start/end/y
+# (milliseconds and integer screen percentages). Keep the stock route intact.
+plan=${IDROID_DRAG_PLAN:-}
+[[ "$plan" =~ ^[0-9/,]*$ ]] || { echo "Invalid drag plan" >&2; exit 2; }
+axis=${IDROID_DRAG_AXIS:-horizontal}
+[[ "$axis" == horizontal || "$axis" == vertical ]] || exit 2
+clock=${IDROID_DRAG_CLOCK:-none}
+[[ "$clock" == none || "$clock" =~ ^/data/local/tmp/[A-Za-z0-9_-]+$ ]] || exit 2
+adb shell -T sh -s "${1:-home}" "${2:-850}" "$clock" "$axis" "$plan" <<'ANDROID' | awk '
+$1 == "input_start" { begin = $2; print; next }
+$1 == "input_end" { print; next }
 $1 == "cover" { cover = 1; next }
 # SurfaceFlinger keeps a short rolling history. Only count new presentations.
 $1 == "battery" { printf "Battery temperature %.1f C\n", $2 / 10 }
@@ -22,7 +32,7 @@ $1 == "before" || $1 == "present" {
     if (!($4 in first) || $3 < first[$4]) first[$4] = $3
     next
 }
-/the display: [0-9]+ frames to the app in/ {
+/^gpu-host: the display: [0-9]+ frames to the app in/ && $10 + 0 > 0 {
     if (++intervals == 1) next
     frames += $4
     seconds += $10
@@ -58,7 +68,7 @@ END {
     # snapshots, then sort the distinct refreshes after the pre-drag cutoff.
     for (ready in first) {
         shown = first[ready]
-        if (shown <= cutoff || seen[shown]++) continue
+        if (shown <= cutoff || (begin && ready+0 < begin+0) || seen[shown]++) continue
         if (ENVIRON["IDROID_TRACE_GLASS"] == "1") print "sf: ns=" shown
         i = ++count
         while (i > 1 && times[i-1] > shown) { times[i] = times[i-1]; i-- }
@@ -92,17 +102,27 @@ h=${size#*x}
 file=files/gpu-host.log
 case "$1" in duo-*) file=files/duo/gpu-host.log ;; esac
 log() { run-as dev.idroid.panel "$@" "$file"; }
+mode=$1
 duration=$2
+clock=$3
+axis=$4
+swipe() {
+    if [ "$axis" = vertical ]; then
+        input swipe "$y" "$1" "$y" "$2" "$duration"
+    else
+        input swipe "$1" "$y" "$2" "$y" "$duration"
+    fi
+}
 drag() {
     dumpsys window | grep mCurrentFocus | grep -qE 'dev[.]idroid[.]panel/(dev[.]idroid[.]panel)?[.]MainActivity' ||
         { echo "iDroid lost focus" >&2; exit 1; }
     if [ "$sample_duo" = 0 ]; then
-        input swipe "$1" "$y" "$2" "$y" "$duration"
+        swipe "$1" "$2"
         return
     fi
     # Some panels keep only 64 refreshes (533 ms at 120 Hz). Sample
     # during the swipe so a fast producer cannot roll out of history.
-    input swipe "$1" "$y" "$2" "$y" "$duration" &
+    swipe "$1" "$2" &
     pid=$!
     samples=$((duration / 330))
     while [ "$samples" -gt 0 ]; do
@@ -136,10 +156,27 @@ if [ -n "$layer" ]; then latency before; fi
 sample_duo=0
 if [ -n "$layer" ] && [ "${1#duo-}" != "$1" ]; then sample_duo=1; fi
 start=$(log stat -c %s)
-for i in 1 2 3 4 5 6; do
-    drag "$right" "$left"
-    drag "$left" "$right"
-done
-if [ "$1" != duo-cover ]; then log tail -c +$((start + 1)); fi
+if [ "$clock" != none ]; then stamp=$("$clock"); echo input_start "$stamp"; fi
+if [ "$axis" = vertical ]; then
+    [ -n "${5:-}" ] || exit 2
+    tmp=$h; h=$w; w=$tmp
+fi
+if [ -n "${5:-}" ]; then
+    for row in $(echo "$5" | tr , ' '); do
+        set -- $(echo "$row" | tr / ' ')
+        [ "$#" -eq 4 ] && [ "$1" -ge 200 ] && [ "$1" -le 2000 ] || exit 2
+        for p in "$2" "$3" "$4"; do [ "$p" -ge 10 ] && [ "$p" -le 90 ] || exit 2; done
+        duration=$1
+        y=$((h * $4 / 100))
+        drag "$((w * $2 / 100))" "$((w * $3 / 100))"
+    done
+else
+    for i in 1 2 3 4 5 6; do
+        drag "$right" "$left"
+        drag "$left" "$right"
+    done
+fi
 if [ -n "$layer" ]; then latency present; fi
+if [ "$clock" != none ]; then stamp=$("$clock"); echo input_end "$stamp"; fi
+if [ "$mode" != duo-cover ]; then log tail -c +$((start + 1)); fi
 ANDROID

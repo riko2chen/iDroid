@@ -426,6 +426,10 @@ then reports frames delivered to the app divided by elapsed sample time.
 Where SurfaceFlinger reports presentation timestamps, the script also prints
 the rate and median and 95th-percentile frame gaps from the end of the run (up
 to 127 gaps). These are the frames Android presented on the panel layer.
+For the fitted Duo USB lab, [the learning protocol](perf/HL.md) covers native
+experiments, whole-window timing, guarded panel changes, independent validation,
+failure records and rollback. Use a clean boot for presentation comparisons.
+
 For Duo use `gpu/perf/app-drag.sh duo-inner` on the open screen. On the
 closed one use `duo-cover-gpu` with the dual relay, or `duo-cover` for the
 SurfaceView canvas fallback. Confirm the GPU host reports deliveries on
