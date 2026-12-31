@@ -7717,6 +7717,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             }
             line[n] = 0;
             logf("frame info: swap %u given with timestamps (us from now):%s", ids[0], line);
+            // Record absolute guest ticks before any host queue or fence wait.
+            // Keep the two displays separate when both submit during a fold.
+            if (!delta && stamps[0] && panel_width(1))
+              logf("duo cadence: display=%d swap=%u submitted=%lld requested=%llu", display, ids[0], now,
+                   (unsigned long long)stamps[0]);
           }
           const bool mac = identity::mac();
           constexpr uint32_t kCursorLayer = 1u << 1;

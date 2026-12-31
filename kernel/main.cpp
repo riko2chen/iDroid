@@ -317,7 +317,7 @@ int main(int argc, char** argv) {
     // At 200 the cover delivered 85 frames/s. 240 built up a queue.
     if (iokit::g_duo_cover_relay && hostlink::g_refresh_hz == 120) {
       proc::g_panel_env = "CA_HEARTBEAT_RATE=200";
-      logf("Duo: dual GPU relay, Core Animation heartbeat 200");
+      logf("Duo: dual GPU relay, default Core Animation heartbeat 200");
     }
     hostlink::g_scan_limit = 120;
     logf("Duo: refresh %d Hz, cover scan limit %d Hz", hostlink::g_refresh_hz, hostlink::g_scan_limit);

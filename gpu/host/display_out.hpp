@@ -465,6 +465,16 @@ class DisplayOut {
     return true;
   }
 
+  // Report only transitions, after a successful hand-off. A configured
+  // sink can still fall back if a driver rejects an external drawable.
+  enum class Route { None, Ring, Reader };
+  Route route_ = Route::None;
+  void route_locked(Route route) {
+    if (route_ == route) return;
+    route_ = route;
+    say_("the display: route %s", route == Route::Ring ? "AHardwareBuffer" : "AImageReader");
+  }
+
   void record_sent_frame_locked(uint32_t seq, uint32_t swap, bool awaited, bool sure, uint64_t sent_ns) {
     // The swap is told of once the app says its frame is on the glass, in the frames' order:
     // with the screen's time where the image is its present's for certain, and with none where
@@ -526,6 +536,7 @@ class DisplayOut {
     }
     AHardwareBuffer_acquire(buffer);
     held_ahb_[seq] = {buffer, release_cb, release_ctx};
+    route_locked(Route::Ring);
     record_sent_frame_locked(seq, swap, awaited, sure, sent_ns);
   }
 
@@ -590,6 +601,7 @@ class DisplayOut {
       return;
     }
     held_[seq] = image;
+    route_locked(Route::Reader);
     record_sent_frame_locked(seq, swap, awaited, sure, sent_ns);
   }
 

@@ -444,6 +444,20 @@ For an A/B test with the same relay, supply `--system-env` followed by
 `CA_HEARTBEAT_RATE=120` on the next line of `files/duo/ikernel.args`.
 Check `dumpsys thermalservice` at both ends. The battery temperature alone
 can miss chassis throttling during repeated boots.
+
+For a single-panel drag, enable `--log` and `frames` on separate lines in
+`files/duo/ikernel.args` and `--trace-frames` in `files/duo/gpu-host.args`.
+After restart, check the successful route in gpu-host.log. Capture just the
+drag interval from both logs and run
+`python3 gpu/perf/duo_cadence.py 1 ikernel.log gpu-host.log` (0 for cover).
+Remove the added options after profiling. Guest request and submission
+intervals use consecutive swap IDs on the selected display. Host entries
+have no panel ID, so exclude transitions. Queue spans swap enqueue to host
+start, draw spans Posted to Notified, and total ends at host completion.
+These are elapsed times including waits. Use SurfaceFlinger separately for
+actual presentation intervals. For a reader control set `--env` and
+`IDROID_PRESENT_RING=0` on separate lines in the host arguments.
+
 The compositor's render passes per posted command buffer, GPU time per
 completed buffer, and mean swap wait and copy times come from separate log
 intervals that can overlap the start and end of the run.
