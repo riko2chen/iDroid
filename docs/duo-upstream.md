@@ -4,11 +4,14 @@
 
 ## 2026-12-31 UTC · vivo-duo
 
-The maintenance merge takes [tiann/iDroid main at a6891fb5](https://github.com/tiann/iDroid/commit/a6891fb5459465280c9da84c5b7ca67bf68c8f9d)
+The [maintenance merge](https://github.com/riko2chen/iDroid/commit/dea244e46158f8f055a83ad3502a5073374d71a0) takes [tiann/iDroid main at a6891fb5](https://github.com/tiann/iDroid/commit/a6891fb5459465280c9da84c5b7ca67bf68c8f9d)
 as its second parent. The first parent is [the previous fork tip](https://github.com/riko2chen/iDroid/commit/0abbabc687298619eefb10bb3b35106c37c9b0d8).
 Their common ancestor is `259306a3a433864d3f10e84c115b22fd3a30f779`.
 The following dependencies were already present on the fork before the merge.
 PR status is a snapshot from GitHub at the time of synchronization.
+
+A follow-up merge took [53622715](https://github.com/tiann/iDroid/commit/5362271542240f0a75f7965ad715a15ee8ffe284)
+([#6154](https://github.com/tiann/iDroid/pull/6154)), a translation-only change. The dependency heads below were unchanged.
 
 ### Open dependencies
 
