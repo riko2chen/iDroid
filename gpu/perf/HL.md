@@ -619,3 +619,139 @@ The full tail and synchronous host time failed to improve. Retain the
 reference algorithm and the portable reader. Focus future capture on
 real ordered draw inputs, transformed texture footprints and producer
 timing before any replacement writes to the display.
+
+### Backboardd and SpringBoard · 2026-12-31 UTC
+
+See [capture and replay](CA_TAKEOVER.md#backboardd-capture-and-replay--2026-12-31-utc)
+for the procedure and limits. All runs below used the fixed 12-swipe
+USB plan, starting on genuine inner grids or cover Home, with Android
+display-state overrides. The last page may be Today. The starting page
+alone does not identify the direction of every page transition.
+A clean foreground run with 075ad957 at thermal status 1 gave 37.10 /
+86.34 FPS on inner / cover, with p95 frame intervals of 80.56 / 16.66 ms.
+This single run is not a paired estimate of probe overhead.
+
+| Probe | Inner GPU busy / queue ms | Cover GPU busy / queue ms | Inner / cover XR10 stages per swap |
+| --- | ---: | ---: | ---: |
+| front-a, guest pass and operation records | 13.272 / 24.359 | 6.317 / 0.610 | 4.186 / 1.601 |
+| front-b, add queue scopes and Android scheduler samples | 15.427 / 28.047 | 6.200 / 0.594 | 4.190 / 1.603 |
+| front-c, Home timings and XR10 shadow, no CPU sampler | 15.221 / 32.545 | 6.259 / 0.560 | 4.281 / 1.610 |
+
+Use `hl_producer.py` and `hl_scopes.py` on raw episodes in build/hl.
+Investigate only presentation intervals at least 50 ms long, with the
+first observed long stage at enqueue, wholly inside one swipe command,
+and paired to consecutive drawn swaps. Bracket by guest submit time
+on the same clock used by the observer. Reject incomplete records.
+This deliberately selects hitches. It does not estimate average frame cost.
+
+* front-a. On inner, 40 matched intervals had median guest submit gap
+  65.632 ms. The median time from the previous submit to the first
+  observed canvas encoder was 60.987 ms. First begin through last end
+  took 2.648 ms, last end to next submit 0.682 ms. The median part of
+  each matched Android interval outside recorded M2V lifetimes was
+  48.157 ms. Timestamps in those two domains are never subtracted.
+  Both guest streams approached their byte cap. Serial holes excluded
+  from timing are retained in the report.
+* front-b. In 54 matched inner intervals the pre-canvas median was
+  63.553 ms. The union of recorded Metal queue operations on the
+  encoding thread inside that interval occupied 0.229 ms, maximum
+  1.716 ms. On the separately bounded Android samples SpringBoard's
+  main thread accrued a median 53.026 ms of CPU inside a 58.336 ms
+  sample span (48 pairs). Runnable delay was 1.429 ms. The encoder
+  thread accrued 6.039 ms of CPU (47 pairs), with 433 of 528 samples
+  in futex_wait_queue. The sampler itself took 1.080 ms per scan at
+  median. These counters are sampled, with accounting boundary error.
+  49 of 54 hitches occurred in right-to-left commands. Neither GPU
+  backlog nor host CPU starvation alone accounts for these long gaps.
+* front-c. Instrument selected SpringBoard methods while forwarding
+  every original request. In 59 matched inner gaps, time before the
+  first canvas encoder was 62.856 ms at median. The union of measured
+  SBIconListView cell visibility updates inside this portion had median
+  40.643 ms and p95 65.047 ms. Event delivery overlapped those updates.
+  On cover only six long gaps qualified and median recorded visibility
+  time there was zero. Do not generalize the inner attribution to cover.
+* front-b had 256 of 1,652 inner reloads without a full-canvas scissor,
+  concentrated around the dock. Every inner clear had a full scissor.
+  The front-c shadow run found no additional reducible render area in
+  1,833 tracked inner or 915 cover reloads. Avoid an extra general
+  scissor pass on the live path.
+
+### Ordered scissor computation in Vulkan
+
+Start with the exact per-pixel scan as an intentionally simple oracle
+candidate. On the first capture, the same scissor often repeated between
+adjacent draws. In the second inner capture, 85,711 reload draws had
+7,491 distinct rectangles when counted per pass. Preserve every draw
+ordinal, factor each rectangle into two one-dimensional masks and use
+an XOR sweep at half-open edges. The remaining cost includes dense
+output traffic, so store one value per pair of constant-mask bands with
+two lookup arrays. A 32-draw plane can have at most 65 bands per axis.
+Do not use this representation for texture sampling or color without
+separate correctness evidence.
+
+The table reports whole **16-pass** batches in ms. Each batch contains
+four passes per panel and load action, stratified by draw count. The
+three forms ran first on Mac software Vulkan and then on V2436A
+Adreno 750 with iDroid's Turnip, driver ID 18, thermal status 1. Six
+permutations per batch, GPU timestamp medians, same shader and executable
+for all arms. CPU planning, verification, readback and queue waits are
+outside the GPU timestamps.
+
+| Source / seed | Plane pixels checked per run | Direct scan | Dense axis masks | Compact GPU | Compact CPU plan | Output table words |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| front-b / 7853 | 84,881,328 | 204.853 | 30.401 | 0.563 | 0.280 | 665 |
+| front-c / 93497 | 68,469,552 | 166.327 | 24.598 | 0.492 | 0.251 | 520 |
+
+Every reconstructed mask matched the independent CPU reference. The
+lookup arrays are additional storage. The existing renderer does not
+materialize these dense masks. This is a lab result for one operation,
+with no measured savings on the live compositor. Keep the compact
+representation available for future coverage tests. No change to CA
+votes, surface resolution, shader effects, widget policy or queue depth.
+
+A separate Mac holdout of 128 passes from the two subsequent inner
+runs (seed 550127) passed all three forms twice, with 735,221,904
+plane pixels per run. A synthetic 37-draw edge case exercised the
+65-by-65 band bound, zero-width boxes, duplicates and the last pixel.
+Truncated, trailing and out-of-bounds inputs all failed closed.
+
+### Visibility and prefetch · 2026-12-31 UTC
+
+In front-d, observe the previous index sets and visibility mode at entry
+to the original SpringBoard callback. Record only equality flags, the
+requested mode and whether the view was taller than its window. No item
+identities are required. The two runs included 2,161 and 2,413 intact
+Metal pass records, with no internal serial holes. Both produced 53
+matched long intervals. Use the median union time per interval in ms.
+
+| Inner run | Prior submit to first canvas | Cell visibility | Tall list, both sets changed | Tall list, only prefetch changed |
+| --- | ---: | ---: | ---: | ---: |
+| 345 | 61.356 | 42.506 | 32.611 | 0 |
+| 346 | 67.050 | 43.223 | 35.362 | 0 |
+
+The tall shape is consistent with the Today list in previous geometry
+observations. It is not a unique view identifier. An unchanged request
+filter cannot explain these results. No measured partially visible calls
+over 100 µs with both sets and mode unchanged were found. Retain native
+visibility and hidden transitions. Equality alone cannot disprove other
+invalidations.
+
+An isolated follow-up (front-warm) merged only dropped entries from the
+previous visible or prefetched sets that remained explicitly prefetchable
+into the native prefetch request. The experiment was armed only on a
+partially visible, non-editing tall list on the active inner display with
+a nonempty visible set. It forwarded the visible set and mode unchanged.
+The temporary source SHA-256 was
+`2fea0b84cb5cc33aaf1e79c7b7cc150563160bb3a6045a4e348e83a22e862f90`.
+The private experiment directory retains the exact diff and APK identity.
+Exhaustive three-cell set checks covered 4,104 valid transitions.
+
+Reject the candidate. Only one recorded callback of at least 100 µs
+expanded prefetch in the first run and none did in the second. Both runs
+had 56 matched long intervals. Median cell visibility time inside the
+pre-canvas gaps was 43.654 / 40.277 ms. The observed 33.57 / 37.60 FPS
+at thermal status 2 cannot be compared causally with 36.36 / 38.26 FPS
+at status 1. Final layout checks passed, but the endpoint screenshots
+were taken at different times and were not pixel-identical. No warm
+policy is included. Future investigation should separate view creation,
+layout and widget scene work within a genuine change in visible indices.
