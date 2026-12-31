@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <vector>
 
@@ -14,7 +15,17 @@ struct Layer {
   Pixel src;
   bool operator==(const Layer&) const = default;
 };
-struct Tile { uint32_t x, y, mask, unused; };
+// Keep the 16-byte GPU record. An inline color replaces the layer list
+// only for a constant covering the entire clipped tile. Bias RGB by one
+// so even a literal with zero code and zero alpha has a distinct tag.
+struct Tile {
+  uint32_t x, y, maskOrAlpha, rgbPlusOne;
+  uint32_t mask() const { return rgbPlusOne ? 0 : maskOrAlpha; }
+};
+inline bool covers(const Layer& l, int x, int y) {
+  return l.x <= x && l.y <= y && l.right >= std::min(x+tile, width) &&
+         l.bottom >= std::min(y+tile, height);
+}
 struct alignas(16) Scene {
   Layer layers[32];
   Tile tiles[4096];
@@ -32,6 +43,7 @@ inline int plan(Scene& s, const Stack& old, const Stack& now, bool valid, bool s
     if (l.x > l.right || l.y > l.bottom || l.src[3] < 0 || l.src[3] > 255) return -1;
     for (int c = 0; c < 3; ++c) if (l.src[c] < -384 || l.src[c] > 638) return -1;
   }
+  constexpr uint32_t clear = (384u<<20) + (384u<<10) + 384u + 1;
   bool dirty[cols*rows]{};
   uint32_t masks[cols*rows]{};
   auto bin = [&](const Layer& l, uint32_t bit, bool change) {
@@ -44,8 +56,7 @@ inline int plan(Scene& s, const Stack& old, const Stack& now, bool valid, bool s
         // Scan in painter order. Only a *current* solid can hide earlier
         // writes. Its own change must survive even when its old box moved.
         // Clip the last tile to the actual surface, including the 1px edge.
-        if (bit && l.src[3] == 255 && x0 <= x*tile && y0 <= y*tile &&
-            x1 >= std::min((x+1)*tile, width) && y1 >= std::min((y+1)*tile, height)) {
+        if (bit && l.src[3] == 255 && covers(l, x*tile, y*tile)) {
           dirty[at] = change;
           masks[at] = bit;
         } else {
@@ -65,8 +76,21 @@ inline int plan(Scene& s, const Stack& old, const Stack& now, bool valid, bool s
   }
   int n = 0;
   for (unsigned i = 0; i < cols*rows; ++i) {
-    if (!valid || dirty[i])
-      s.tiles[n++] = {(i%cols)*tile, (i/cols)*tile, masks[i], 0};
+    if (valid && !dirty[i]) continue;
+    Tile t{(i%cols)*tile, (i/cols)*tile, masks[i], 0};
+    if (!masks[i]) {
+      t.rgbPlusOne = clear;
+    } else if (std::has_single_bit(masks[i])) {
+      const auto& l = now[std::countr_zero(masks[i])];
+      // The accumulator starts transparent. One premultiplied source,
+      // even translucent, needs no blending or requantization.
+      if (covers(l, t.x, t.y)) {
+        const auto& c = l.src;
+        t.maskOrAlpha = c[3];
+        t.rgbPlusOne = 1 + ((c[0]+384)*1024 + c[1]+384)*1024 + c[2]+384;
+      }
+    }
+    s.tiles[n++] = t;
   }
   return n;
 }

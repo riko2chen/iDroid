@@ -30,21 +30,32 @@ void check_occlusion(Scene& s) {
   const Stack original{bottom,top};
   bottom.src[0]++;
   check(plan(s, original, {bottom,top}, true, true) == 0);
-  check(plan(s, original, {bottom}, true, true) == 1 && s.tiles[0].mask == 1);
+  check(plan(s, original, {bottom}, true, true) == 1);
+  check(s.tiles[0].rgbPlusOne && s.tiles[0].maskOrAlpha == 128);
+  check(plan(s, original, {}, true, true) == 1);
+  check(s.tiles[0].rgbPlusOne == 1 + (384u<<20) + (384u<<10) + 384u && s.tiles[0].maskOrAlpha == 0);
   top.src[1]++;
-  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask == 2);
+  check(plan(s, original, {bottom,top}, true, true) == 1);
+  check(s.tiles[0].rgbPlusOne && s.tiles[0].maskOrAlpha == 255);
   top.src[3] = 254;
-  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask == 3);
+  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask() == 3);
   top.src[3] = 255;
   --top.right;
-  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask == 3);
+  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask() == 3);
   // Partial final tile and the highest layer bit.
   Stack edge(32, {width-1,height-1,width,height,{1,2,3,255}});
   edge.back().x = (cols-1)*tile;
   edge.back().y = (rows-1)*tile;
-  check(plan(s, {}, edge, true, true) == 1 && s.tiles[0].mask == (1u << 31));
+  check(plan(s, {}, edge, true, true) == 1 && s.tiles[0].rgbPlusOne);
   check(plan(s, edge, edge, false, true) == cols*rows);
-  check(s.tiles[cols*rows-1].mask == (1u << 31));
+  check(s.tiles[cols*rows-1].rgbPlusOne);
+  // A single bit alone cannot prove full coverage, even on the last tile.
+  edge.back().x++;
+  check(plan(s, {}, edge, true, true) == 1 && s.tiles[0].mask() == ~0u);
+  edge.assign(1, Layer{width-1,height-1,width,height,{1,2,3,255}});
+  check(plan(s, {}, edge, true, true) == 1 && s.tiles[0].mask() == 1);
+  Layer extremes{0,0,tile,tile,{-384,-384,-384,255}};
+  check(plan(s, {}, {extremes}, true, true) == 1 && s.tiles[0].rgbPlusOne == 1);
 }
 
 // Independent scalar oracle. Paint bottom-up in stored code space and compare

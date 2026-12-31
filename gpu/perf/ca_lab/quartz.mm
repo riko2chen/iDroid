@@ -150,7 +150,7 @@ void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigne
   Stack previous;
   bool valid = false;
   int checked = 0, rejected = 0, tiles = 0, full = 0;
-  int initialVisits = 0, updateVisits = 0;
+  int initialVisits = 0, updateVisits = 0, initialFills = 0, updateFills = 0;
   auto consume = [&](int i, Stack current, bool supported, const Image& rgba) {
     if (supported != (i%8 != 4 && i%8 != 6))
       throw std::runtime_error("unexpected layer admission at " + std::to_string(i));
@@ -166,8 +166,10 @@ void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigne
       return;
     }
     if (!valid && n != cols*rows) throw std::runtime_error("stale tiles after fallback");
-    for (int j = 0; j < n; ++j)
-      (valid ? updateVisits : initialVisits) += std::popcount(s.tiles[j].mask);
+    for (int j = 0; j < n; ++j) {
+      (valid ? updateVisits : initialVisits) += std::popcount(s.tiles[j].mask());
+      (valid ? updateFills : initialFills) += s.tiles[j].rgbPlusOne != 0;
+    }
     auto submit = Clock::now();
     if (n) run(n);
     auto end = Clock::now();
@@ -216,6 +218,7 @@ void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigne
             << " checked=" << checked << " fallback=" << rejected
             << " full=" << full << " verified_pixels=" << checked*width*height
             << " initial_layer_tiles=" << initialVisits << " update_layer_tiles=" << updateVisits
+            << " initial_fills=" << initialFills << " update_fills=" << updateFills
             << " dispatched_tiles=" << tiles << " full_tiles=" << checked*cols*rows << '\n';
 }
 #endif

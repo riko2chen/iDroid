@@ -15,6 +15,12 @@ void main() {
     uvec4 tile = scene.tiles[gl_WorkGroupID.x];
     ivec2 p = ivec2(tile.xy + gl_LocalInvocationID.xy);
     if (any(greaterThanEqual(p, ivec2(509, 457)))) return;
+    int at = p.y * 509 + p.x;
+    if (tile.w != 0u) {
+        scene.rgb[at] = tile.w - 1u;
+        scene.alpha[at] = tile.z;
+        return;
+    }
     ivec4 d = ivec4(0);
     uint mask = tile.z;
     while (mask != 0u) {
@@ -27,7 +33,6 @@ void main() {
         d = clamp(l.src + sign(v) * ((abs(v) + 127) / 255),
                   ivec4(-384, -384, -384, 0), ivec4(638, 638, 638, 255));
     }
-    int at = p.y * 509 + p.x;
     uvec3 c = uvec3(d.rgb + 384);
     scene.rgb[at] = (c.r << 20) | (c.g << 10) | c.b;
     scene.alpha[at] = uint(d.a);
