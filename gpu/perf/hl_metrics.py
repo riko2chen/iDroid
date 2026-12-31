@@ -155,6 +155,37 @@ def cadence(lines, display, swaps, delivered):
                 late_before_delivery=late, joined=len(lead))
 
 
+def long_gaps(sf, glass, groups, swaps):
+    """First stage with a long *interval* in a matched pair, not a cause label."""
+    limit = 12_000_000
+    sent = {key: t for _, group in groups for key, t in group.items()}
+    inverse = {}
+    for key, (shown, _, _) in glass.items():
+        if shown not in sf or key not in sent or key[1] not in swaps:
+            continue
+        entry = (swaps[key[1]], sent[key], key)
+        inverse[shown] = entry if shown not in inverse and entry[0] <= entry[1] <= shown else None
+    counts = Counter()
+    times = sorted(sf)
+    for t, u in zip(times, times[1:]):
+        if u - t < limit:
+            continue
+        if not inverse.get(t) or not inverse.get(u):
+            counts['unmatched'] += 1
+            continue
+        a, b, k = inverse[t]
+        d, e, h = inverse[u]
+        if h != (k[0]+1, k[1]+1):
+            counts['nonconsecutive'] += 1
+        elif d-a >= limit:
+            counts['enqueued'] += 1
+        elif e-b >= limit:
+            counts['sent'] += 1
+        else:
+            counts['presentation'] += 1
+    return dict(counts)
+
+
 def analyze(sf, data, kernel, inner):
     log = Path(sf).read_text(errors='replace').splitlines()
     stamps = {int(m[1]) for line in log if (m := duo_glass.SF.match(line))}
@@ -202,6 +233,7 @@ def analyze(sf, data, kernel, inner):
     timing['deadline'] = cadence(lines, int(inner), swaps, delivered)
     matched = {t for t, _, _ in glass.values()} & sfset
     timing['matched_glass'] = len(matched)
+    timing['gaps_12ms'] = long_gaps(sfset, glass, groups, swaps)
     timing['swap_to_glass_ms'] = quantiles(
         (t - swaps[swap]) / 1e6 for (_, swap), (t, _, _) in glass.items()
         if t in matched and swap in swaps and t >= swaps[swap])

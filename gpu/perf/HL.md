@@ -122,3 +122,22 @@ to these checks. The review tool never promotes a candidate.
   Unknown dependencies, interruptions, changed displays and undefined backing images
   must keep full rendering. Do not fuse across a sampled neighbor merely because the
   final destination matches. Input attachments cover local fetches only.
+
+## Retained findings on the V2436A
+
+These are individual December 2026 USB observations, with the same fitted canvas
+and Turnip driver. They are regression cases, not thresholds to put in the renderer.
+
+| Revision or probe | Observation | Policy decision |
+| --- | --- | --- |
+| 6cd0481f, XR10 area shadow | 1,232 Today, 1,806 two-grid and 703 cover reloads already saturated their render bounds. A software Vulkan fixture did reduce the area with both planes preserved. | Keep the deferred-area experiment disabled. Look beyond the draw scissors. |
+| Per-draw UV probe | One 822×636 destination fetched x 23–1665 and y 609–1879 of a 1688×1902 image. Out-of-box fetch records occurred on both panels. Some sampling sites were missing and some coordinates were negative. | Reject identity reprojection and whole-pass fusion across these intermediates. Sampled extrema cannot authorize reuse. |
+| 6cd0481f, first queue | Under load, 197 strict decisions on the inner grid coincided with 23.82 ms median queue wait and 37.31 whole-window FPS. | Model partial remaining work separately from full pending copies. |
+| c4304a5b, worker tail | Matched thermal status 2 on the same APK. With only 21 strict decisions, two-grid FPS went from 35.25 to 39.41 but p99 went from 141.72 to 183.40 ms and 1% low from 6.52 to 4.92. Median swap-to-present stayed near 66 ms. | Reject as default. On the cover no strict decisions fired. Cover FPS differences in this comparison are noise or other state. |
+| CA demand probe | 12 drags and 12 decelerations ended with the link released. All 1,484 target intervals were 120 Hz. The instrumented presentation window reached 93.49 FPS. | Vote lifetime and presentation are distinct. Never credit target callbacks as presented buffers. |
+| Fold validation | A blank Calendar blocked navigation on a baseline run. Returning to the inner panel while Settings was open could remove its status bar with either CA policy. | Keep visual vetoes independent of timing. Never replace a failing run with the retry. |
+
+A future renderer needs direct evidence of resource generations and *backward*
+dependency footprints per affected tile. A pixel-conservative fallback must include
+the alpha plane and unknown writers. A lower number of queued frames alone cannot
+make a 15–17 ms GPU workload fit in an 8.33 ms period.

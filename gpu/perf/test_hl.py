@@ -104,3 +104,13 @@ class Evaluation(unittest.TestCase):
             self.assertEqual(m['vote_trace']['completed_periods']['120'], 20)
             self.assertTrue(m['vote_trace']['last_event_stop'])
             self.assertEqual(m['request_intervals'], {'120': 1})
+
+    def test_gap_stages_require_consecutive_identity(self):
+        unit = 1000000
+        keys = [(9, 15), (10, 16), (11, 17), (12, 18), (13, 20)]
+        swaps = {k[1]: t*unit for k,t in zip(keys, [1, 15, 24, 33, 50])}
+        sent = {k: t*unit for k,t in zip(keys, [7, 20, 35, 44, 60])}
+        glass = {k: (t*unit, 0, 0) for k,t in zip(keys, [10, 26, 42, 58, 74])}
+        sf = {v[0] for v in glass.values()} | {90*unit}
+        self.assertEqual(metrics.long_gaps(sf, glass, [(120, sent)], swaps),
+                         dict(enqueued=1, sent=1, presentation=1, nonconsecutive=1, unmatched=1))
