@@ -4,7 +4,9 @@
 #import <QuartzCore/QuartzCore.h>
 #include "scene.h"
 #include <bit>
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <fstream>
 #include <cstdio>
@@ -144,6 +146,7 @@ int main(int argc, char** argv) try {
 #else
 void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigned seed,
                 const char* path) {
+  const bool timing = std::getenv("IDROID_CA_TIMING") != nullptr;
   Stack previous;
   bool valid = false;
   int checked = 0, rejected = 0, tiles = 0, full = 0;
@@ -152,7 +155,10 @@ void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigne
     if (supported != (i%8 != 4 && i%8 != 6))
       throw std::runtime_error("unexpected layer admission at " + std::to_string(i));
     if (i%16 == 0) valid = false;
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
     int n = plan(s, previous, current, valid, supported);
+    auto planned = Clock::now();
     if (n < 0) {
       ++rejected;
       valid = false;
@@ -162,7 +168,17 @@ void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigne
     if (!valid && n != cols*rows) throw std::runtime_error("stale tiles after fallback");
     for (int j = 0; j < n; ++j)
       (valid ? updateVisits : initialVisits) += std::popcount(s.tiles[j].mask);
+    auto submit = Clock::now();
     if (n) run(n);
+    auto end = Clock::now();
+    // Host times, ns. The synchronous run includes queue submission and
+    // completion. Exclude file I/O, counters and the independent oracle.
+    if (timing) {
+      using Ns = std::chrono::nanoseconds;
+      std::cout << "timing " << seed << " " << i << " " << valid << " " << n << " "
+                << std::chrono::duration_cast<Ns>(planned-start).count() << " "
+                << std::chrono::duration_cast<Ns>(end-submit).count() << '\n';
+    }
     verify_ca(s, rgba, i);
     full += !valid;
     valid = true;
