@@ -324,3 +324,54 @@ layer and tile counts. Corrupting the seed, sequence, layer count or a
 single pixel, truncating a frame and adding trailing data all failed.
 This exercises the iOS framework on the device. It does not measure the
 phone's GPU, capture SpringBoard or switch the production compositor.
+
+### Offline trial · inline uniform tiles, 2026-12-31 UTC
+
+On development seed 345, 7,607 initially dispatched tiles had a single
+source covering the entire clipped tile. Another 46,455 had no layer.
+Both cases have an exact result before dispatch. Empty means transparent
+black (XR code 384 on every RGB channel). A sole constant premultiplied
+source over transparent black retains its own RGB and alpha. A write is
+still necessary when content disappears. The planner stores the literal
+in the existing 16-byte tile record. The shader takes one uniform branch
+and writes both planes. Partial edges and multi-source tiles use the
+ordered blend loop. The admission checks and invalidation rules are unchanged.
+
+The first experiment handled only the single-source case. Its full-rebuild
+median fell from 389 to 346 µs, but p95 rose from 665 to 698 µs. Sending
+empty tiles through the same literal path removed the common empty loop
+and conversion. Keep this second variant in the offline lab only.
+
+| Six alternating rounds on five held-out recordings | Baseline `9d250791` | Literal fills `709010d5` |
+| --- | ---: | ---: |
+| Full rebuild, 450 frames per arm, median / p95 µs | 407 / 802 | 246 / 370 |
+| Nonempty update, 360 frames per arm, median / p95 µs | 167 / 300 | 113 / 159 |
+| Median CPU plan, full / update µs | 2.44 / 3.33 | 6.33 / 4.50 |
+| Full / update layer visits per five recordings | 47,381 / 22,744 | 10,332 / 5,017 |
+| Dispatched tiles per five recordings | 319,827 | 319,827 |
+
+The times include planning, submission and waiting on macOS llvmpipe
+(LLVM 21.1.4), excluding input reads, counters and pixel comparison.
+Each arm also had 270 updates with no dirty tiles. These remain in the
+records and are excluded from the active timing distribution. A separate
+run gave 380 → 234 µs full and 161 → 111 µs update medians. Host load
+affects tail times. CPU planning got more expensive and output writes
+did not decrease. These numbers cannot establish an Adreno speedup or
+a reduction in SpringBoard XR10 reload traffic. The six guest recordings
+still match on all 50,244,408 admitted pixels, with 72 frame rejections.
+To undo the experiment, use the reference build. No panel code selects it.
+
+Reproduce from the repo root with the six recordings already under
+`build/hl-vulkan-lab`. Set `ANDROID_NDK_HOME` to the same installed
+NDK for both builds (r29 in this experiment). The baseline is built
+under a scratch directory, leaving the working tree intact.
+
+```sh
+ref=$(mktemp -d "$PWD/build/ca-reference.XXXXXXXX")
+git archive 9d250791 gpu/perf/ca_lab | tar -x -C "$ref"
+"$ref/gpu/perf/ca_lab/run-mac.sh" 345
+gpu/perf/ca_lab/run-mac.sh 345
+python3 gpu/perf/ca_lab/benchmark.py "$ref/build/hl-vulkan-lab" \
+    build/hl-vulkan-lab build/hl-vulkan-lab 11629 918273 4659 773421 20076 \
+    >build/ca-benchmark.json
+```
