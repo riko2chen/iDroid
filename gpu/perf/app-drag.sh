@@ -30,7 +30,12 @@ $1 == "snapshot_end" && strict {
     # A complete rolling history must share an actual presentation with
     # the previous poll. Require both timestamps so a repeated buffer alone
     # cannot hide that we missed a whole ring of fresh presentations.
-    if (!entries || (snapshots && !overlap)) incomplete = 1
+    if (!entries || (snapshots && !overlap)) {
+        if (!incomplete) printf "Snapshot %d: previous=%d current=%d shared=0\n", \
+            snapshots+1, previous_entries, entries > "/dev/stderr"
+        incomplete = 1
+    }
+    previous_entries = entries
     for (key in prev) delete prev[key]
     for (key in curr) { prev[key] = 1; delete curr[key] }
     snapshots++
@@ -142,13 +147,13 @@ drag() {
         swipe "$1" "$2"
         return
     fi
-    # Some panels keep only 64 refreshes (533 ms at 120 Hz). Sample
-    # during the swipe so a fast producer cannot roll out of history.
+    # A 45-entry ring lasts 375 ms at 120 Hz. Leave time for dumpsys,
+    # the focus check between gestures and the input command itself.
     swipe "$1" "$2" &
     pid=$!
-    samples=$((duration / 330))
+    samples=$((duration / 200))
     while [ "$samples" -gt 0 ]; do
-        sleep 0.33
+        sleep 0.20
         latency present
         samples=$((samples - 1))
     done

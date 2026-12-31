@@ -69,6 +69,7 @@ fi""",
             with self.assertRaises(subprocess.CalledProcessError) as cm:
                 self.measure(first + newer, before=before, strict=True, trace=True)
             self.assertIn("Incomplete SurfaceFlinger", cm.exception.stderr)
+            self.assertIn("shared=0", cm.exception.stderr)
 
     def test_trace_emits_distinct_new_presentations_with_full_precision(self):
         output = self.measure("""1 64000000000001 61000000000002
