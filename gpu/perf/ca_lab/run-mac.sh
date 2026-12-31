@@ -17,4 +17,5 @@ clang++ -std=c++20 -O3 -Wall -Wextra -Werror -Wno-missing-field-initializers \
     "$vk/libvulkan.dylib" -Wl,-rpath,@executable_path -o "$out/compare"
 export VK_DRIVER_FILES="$vk/lvp_icd.json"
 export DYLD_LIBRARY_PATH="$PWD/$out:$vk"
-"$out/compare" "$out/tile.spv" "${1:-345}"
+if [ "$#" -eq 0 ]; then set -- 345; fi
+"$out/compare" "$out/tile.spv" "$@"

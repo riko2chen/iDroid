@@ -6,6 +6,8 @@
 #include <bit>
 #include <cmath>
 #include <functional>
+#include <fstream>
+#include <cstdio>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -41,6 +43,7 @@ bool snapshot(CALayer* root, CGColorSpaceRef space, Stack& layers) {
   return true;
 }
 
+#ifndef LAB_GUEST
 void verify_ca(const Scene& s, const std::vector<uint8_t>& rgba, int frame) {
   for (int i = 0; i < width*height; ++i) {
     const uint8_t* p = &rgba[4*i];
@@ -52,9 +55,17 @@ void verify_ca(const Scene& s, const std::vector<uint8_t>& rgba, int frame) {
           " actual=" + std::to_string(s.rgb[i]) + "/" + std::to_string(s.alpha[i]));
   }
 }
-}  // namespace
+#endif
 
-void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigned seed) {
+// Bounded, little-endian local recording for the arm64 test fixture alone.
+using Image = std::vector<uint8_t>;
+using Header = std::array<uint32_t, 5>;
+Header header(unsigned seed) { return {0x31414351, width, height, 48, seed}; }
+using Record = std::array<uint32_t, 2>;
+constexpr uint32_t rejectedFrame = UINT32_MAX;
+
+template<class Visit>
+void fixture(unsigned seed, Visit visit) {
   @autoreleasepool {
     std::vector<uint8_t> rgba(width*height*4);
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -82,10 +93,6 @@ void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigne
     CALayer* card = rect(CGRectMake(30,41,210,150), 0,0,1,1);
     CALayer* badge = rect(CGRectMake(0,0,83,91), 1,0,0,128./255.);
     std::mt19937 rng(seed);
-    Stack previous;
-    bool valid = false;
-    int checked = 0, rejected = 0, tiles = 0, full = 0;
-    int initialVisits = 0, updateVisits = 0;
     for (int i = 0; i < 48; ++i) {
       // Exercise hidden updates, removal/reinsertion, clipping, unsupported
       // effects, a fractional translation, and a generation change.
@@ -101,34 +108,98 @@ void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigne
       CGContextFlush(ctx);
       Stack current;
       const bool supported = snapshot(root, space, current);
-      if (supported != (i%8 != 4 && i%8 != 6))
-        throw std::runtime_error("unexpected layer admission at " + std::to_string(i));
-      if (i%16 == 0) valid = false;
-      int n = plan(s, previous, current, valid, supported);
-      if (n < 0) {
-        ++rejected;
-        valid = false;
-        previous.clear();
-        continue;
-      }
-      if (!valid && n != cols*rows) throw std::runtime_error("stale tiles after fallback");
-      for (int j = 0; j < n; ++j)
-        (valid ? updateVisits : initialVisits) += std::popcount(s.tiles[j].mask);
-      if (n) run(n);
-      verify_ca(s, rgba, i);
-      full += !valid;
-      valid = true;
-      tiles += n;
-      previous = std::move(current);
-      ++checked;
+      visit(i, std::move(current), supported, rgba);
     }
     [CATransaction commit];
     CGContextRelease(ctx);
     CGColorSpaceRelease(space);
-    if (checked != 36 || rejected != 12) throw std::runtime_error("unexpected fixture coverage");
-    std::cout << "QuartzCore seed=" << seed << " checked=" << checked << " fallback=" << rejected
-              << " full=" << full << " verified_pixels=" << checked*width*height
-              << " initial_layer_tiles=" << initialVisits << " update_layer_tiles=" << updateVisits
-              << " dispatched_tiles=" << tiles << " full_tiles=" << checked*cols*rows << '\n';
   }
 }
+}  // namespace
+
+#ifdef LAB_GUEST
+// No display, daemon or global compositor hooks. Write only this process's tree.
+int main(int argc, char** argv) try {
+  if (argc != 3) return 2;
+  const unsigned seed = std::stoul(argv[1]);
+  std::ofstream out(argv[2], std::ios::binary);
+  out.exceptions(std::ios::badbit | std::ios::failbit);
+  auto put = [&](const auto& value) {
+    out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+  };
+  put(header(seed));
+  fixture(seed, [&](int i, const Stack& current, bool supported, const Image& pixels) {
+    put(Record{uint32_t(i), supported ? uint32_t(current.size()) : rejectedFrame});
+    if (!supported) return;
+    for (const auto& layer : current) put(layer);
+    out.write(reinterpret_cast<const char*>(pixels.data()), pixels.size());
+  });
+  out.close();
+  puts("ca-lab guest complete");
+  return 0;
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "ca-lab: %s\n", e.what());
+  return 1;
+}
+#else
+void compare_ca(lab::Scene& s, const std::function<void(unsigned)>& run, unsigned seed,
+                const char* path) {
+  Stack previous;
+  bool valid = false;
+  int checked = 0, rejected = 0, tiles = 0, full = 0;
+  int initialVisits = 0, updateVisits = 0;
+  auto consume = [&](int i, Stack current, bool supported, const Image& rgba) {
+    if (supported != (i%8 != 4 && i%8 != 6))
+      throw std::runtime_error("unexpected layer admission at " + std::to_string(i));
+    if (i%16 == 0) valid = false;
+    int n = plan(s, previous, current, valid, supported);
+    if (n < 0) {
+      ++rejected;
+      valid = false;
+      previous.clear();
+      return;
+    }
+    if (!valid && n != cols*rows) throw std::runtime_error("stale tiles after fallback");
+    for (int j = 0; j < n; ++j)
+      (valid ? updateVisits : initialVisits) += std::popcount(s.tiles[j].mask);
+    if (n) run(n);
+    verify_ca(s, rgba, i);
+    full += !valid;
+    valid = true;
+    tiles += n;
+    previous = std::move(current);
+    ++checked;
+  };
+  if (path) {
+    std::ifstream in(path, std::ios::binary);
+    in.exceptions(std::ios::badbit | std::ios::failbit);
+    auto get = [&](auto& value) {
+      in.read(reinterpret_cast<char*>(&value), sizeof(value));
+    };
+    Header h;
+    get(h);
+    if (h != header(seed)) throw std::runtime_error("unexpected capture format or seed");
+    Image pixels(width*height*4);
+    for (unsigned i = 0; i < h[3]; ++i) {
+      Record r;
+      get(r);
+      bool supported = r[1] != rejectedFrame;
+      if (r[0] != i || (supported && r[1] > 32))
+        throw std::runtime_error("missing frame or invalid layer count");
+      Stack current(supported ? r[1] : 0);
+      for (auto& layer : current) get(layer);
+      if (supported) in.read(reinterpret_cast<char*>(pixels.data()), pixels.size());
+      consume(i, std::move(current), supported, pixels);
+    }
+    if (in.peek() != EOF) throw std::runtime_error("unexpected trailing frame");
+  } else {
+    fixture(seed, consume);
+  }
+  if (checked != 36 || rejected != 12) throw std::runtime_error("unexpected fixture coverage");
+  std::cout << (path ? "Duo guest" : "QuartzCore") << " seed=" << seed
+            << " checked=" << checked << " fallback=" << rejected
+            << " full=" << full << " verified_pixels=" << checked*width*height
+            << " initial_layer_tiles=" << initialVisits << " update_layer_tiles=" << updateVisits
+            << " dispatched_tiles=" << tiles << " full_tiles=" << checked*cols*rows << '\n';
+}
+#endif

@@ -10,7 +10,7 @@
 #include <stdexcept>
 
 #ifdef LAB_QUARTZCORE
-void compare_ca(lab::Scene&, const std::function<void(unsigned)>&, unsigned);
+void compare_ca(lab::Scene&, const std::function<void(unsigned)>&, unsigned, const char*);
 #endif
 
 namespace {
@@ -114,7 +114,11 @@ void compare(Scene& s, Run run, unsigned seed) {
 }  // namespace
 
 int main(int argc, char** argv) try {
+#ifdef LAB_QUARTZCORE
+  check(argc == 3 || argc == 4);
+#else
   check(argc == 3);
+#endif
   std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
   auto bytes = file.tellg();
   check(bytes > 0 && bytes%4 == 0);
@@ -225,7 +229,7 @@ int main(int argc, char** argv) try {
   check_occlusion(scene);
   compare(scene, dispatch, seed);
 #ifdef LAB_QUARTZCORE
-  compare_ca(scene, dispatch, seed);
+  compare_ca(scene, dispatch, seed, argc == 4 ? argv[3] : nullptr);
 #endif
   vkDestroyCommandPool(device, commands, nullptr);
   vkDestroyDescriptorPool(device, pool, nullptr);

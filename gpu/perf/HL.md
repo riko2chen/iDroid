@@ -296,3 +296,31 @@ requires a full pass. All runs compare whole images.
 Most output tiles still need a write. These counters cannot establish
 device bandwidth, XR10 timing or FPS. Textured, sampled or filtered layers
 would need independent evidence of coverage, opacity and input dependencies.
+
+### Repeat on a provisioned iPhone Duo guest
+
+With the Android SDK, an iOS SDK and the debuggable Duo app installed, select
+the USB device with `ANDROID_SERIAL` and run from the repository root.
+
+```sh
+scripts/build.sh
+gpu/perf/ca_lab/capture-duo.sh 345
+gpu/perf/ca_lab/run-mac.sh 345 build/hl-vulkan-lab/ca-duo-345.bin
+```
+
+The capture runs the fixture in its own ikernel scratch directory with
+the app's Duo firmware. It requires neither an app update nor a panel.
+It stages a small guest executable in a new temporary directory, reads its
+own layers and offscreen reference images, then removes its device files.
+A complete local recording is about 32 MiB. Keep it under `build/`.
+The final command replays it without a device. It accepts the fixture's
+fixed little-endian header, seed, frame order and bounded layer counts.
+A partial transfer, wrong pixels or extra records must fail the run.
+
+On 2026-12-31 UTC, USB captures on V2436A with the synchronized kernel and
+the six seeds above produced 216 exact comparisons (50,244,408 pixels) and
+72 expected rejections. Replaying the recordings reproduced the macOS
+layer and tile counts. Corrupting the seed, sequence, layer count or a
+single pixel, truncating a frame and adding trailing data all failed.
+This exercises the iOS framework on the device. It does not measure the
+phone's GPU, capture SpringBoard or switch the production compositor.
