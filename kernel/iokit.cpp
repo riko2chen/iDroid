@@ -41,6 +41,7 @@
 #include "commpage.h"
 #include "device_id.h"
 #include "frame_pace.h"
+#include "duo_swap_queue.h"
 #include "frame_phase.h"
 #include "gen/island_phones.inc"
 #include "gpu.h"
@@ -79,6 +80,7 @@ uint32_t g_panel2_width = 0;
 uint32_t g_panel2_height = 0;
 bool g_duo_inner_relay = false;
 bool g_duo_cover_relay = false;
+bool g_duo_adaptive_queue = false;
 
 namespace {
 // The built-in displays: disp0's framebuffer, the main display, and an iPhone Duo's second
@@ -2968,6 +2970,7 @@ struct Swap {
   std::vector<SwapEvent> waits, signals;
   uint64_t queued_ns = 0;  // when SwapEnd gave it, CLOCK_MONOTONIC: the host times the frame from it
   uint64_t requested = 0;  // the presentation time it asks for, a mach continuous time (0: none)
+  uint64_t queue_generation = 0;
   bool blank = false;        // no swap: the panel is turned off, and shows no surface
   bool held = false;         // extra queue reference if no layer holds the eventless swap's surface
   bool presentable = false;  // valid_picture_layout() held when enqueued
@@ -3301,7 +3304,13 @@ std::mutex g_swaps_lock;
 std::condition_variable g_swaps_changed;
 std::condition_variable g_swaps_drained;
 std::deque<Swap> g_swaps;
+DuoSwapQueue g_duo_swap_queue;  // under g_swaps_lock
 int g_swaps_pid = 0;  // the process whose thread shows them
+
+bool settled_duo_swap_display(int display) {
+  return g_front_on_host.load() && g_displays->shown.load() == display && g_displays->hinged.load() == display &&
+         g_displays->on[display].load() && !g_displays->fresh[display].load();
+}
 
 // --log frames: once a second while swaps come, how many were shown, and how long they stood
 // behind the swaps before them and then waited for their pictures (mean and longest).
@@ -3378,6 +3387,7 @@ void* show_swaps(void*) {
       swap = std::move(g_swaps.front());
       g_swaps.pop_front();
       if (g_duo_cover_relay && g_swaps.size() == 1) g_swaps_drained.notify_all();
+      if (g_duo_adaptive_queue && g_swaps.empty()) g_swaps_drained.notify_all();
       superseded_evented =
           !g_front_on_host.load() &&
           last_present_ms != 0 &&
@@ -3386,6 +3396,14 @@ void* show_swaps(void*) {
           !g_swaps.empty() && g_swaps.front().display == swap.display &&
           !g_swaps.front().blank && !is_eventless_swap(g_swaps.front()) &&
           swap_replaces_frame(g_swaps.front());
+      if (swap.queue_generation && g_duo_swap_queue.current(swap.queue_generation)) {
+        if (superseded_evented || !settled_duo_swap_display(swap.display)) {
+          g_duo_swap_queue.reset();
+          g_swaps_drained.notify_all();
+        } else {
+          g_duo_swap_queue.start(swap.queue_generation, frames_now_ns());
+        }
+      }
     }
     std::vector<SwapEvent>& shown = on_glass[swap.display];
     if (swap.blank) {
@@ -3482,6 +3500,11 @@ void* show_swaps(void*) {
       for (const SwapEvent& e : shown) gpu::event_signal(e.name, e.value);
       shown.clear();
     }
+    if (swap.queue_generation) {
+      std::lock_guard<std::mutex> hold(g_swaps_lock);
+      g_duo_swap_queue.complete(swap.queue_generation, frames_now_ns(),
+                                copied && settled_duo_swap_display(swap.display));
+    }
     settle = true;
   }
   return nullptr;
@@ -3503,6 +3526,10 @@ void swaps_blank(int display) {
   {
     std::lock_guard<std::mutex> hold(g_swaps_lock);
     if (g_swaps_pid != getpid()) return;  // no swap of this process went to the GPU's host
+    if (g_duo_adaptive_queue) {
+      g_duo_swap_queue.reset();
+      g_swaps_drained.notify_all();
+    }
     while (!g_swaps.empty() && g_swaps.back().display == display && is_eventless_swap(g_swaps.back())) {
       dropped.push_back(std::move(g_swaps.back()));
       g_swaps.pop_back();
@@ -3583,6 +3610,7 @@ void swap_end(Swap swap) {
       return;
     }
     g_swaps.clear();
+    g_duo_swap_queue.reset();
     pthread_t thread;
     if (create_host_thread(&thread, nullptr, show_swaps, nullptr) != 0) {
       logf("ikernel: no thread for the display's swaps (errno %d)", errno);
@@ -3638,17 +3666,39 @@ void swap_end(Swap swap) {
   // Cover Home can queue several GPU-backed swaps during a single slow
   // present too. Only pace a continuous run on the visible, settled panel.
   const int display = swap.display;
-  const bool pace_duo = g_frame_pace && g_duo_inner_relay && g_duo_cover_relay && hostlink::g_refresh_hz == 120 &&
+  const bool settled_duo = g_frame_pace && g_duo_inner_relay && g_duo_cover_relay && hostlink::g_refresh_hz == 120 &&
       (display == 0 || display == 1) && swap.presentable && !is_eventless_swap(swap) && !Composer::composes(swap) &&
-      !g_swaps.empty() && g_swaps.back().display == display && !g_swaps.back().blank &&
-      g_front_on_host.load() && g_displays->shown.load() == display && g_displays->hinged.load() == display &&
-      g_displays->on[display].load() && !g_displays->fresh[display].load();
+      settled_duo_swap_display(display);
+  const bool same_queue = g_swaps.empty() || (g_swaps.back().display == display && !g_swaps.back().blank);
+  const bool pace_duo = settled_duo && same_queue && !g_swaps.empty();
+  size_t pending_limit = 1;
+  uint64_t generation = 0, service_ns = 0;
+  if (g_duo_adaptive_queue) {
+    if (settled_duo && same_queue) {
+      generation = swap.queue_generation = g_duo_swap_queue.enqueue(display, swap.queued_ns);
+      const uint64_t requested_ns = swap.requested ? ns_of_mach_time(swap.requested) : 0;
+      pending_limit = g_duo_swap_queue.pending_limit(swap.queued_ns, requested_ns, g_swaps.size());
+      service_ns = g_duo_swap_queue.service_ns();
+    } else {
+      g_duo_swap_queue.reset();
+      g_swaps_drained.notify_all();
+    }
+  }
+  const uint32_t swap_id = swap.id;
   g_swaps.push_back(std::move(swap));
-  if (pace_duo) {
+  if (pace_duo || pending_limit == 0) {
     g_swaps_changed.notify_all();
-    g_swaps_drained.wait_for(hold, std::chrono::nanoseconds(2000000000ull / 120), [display] {
-      return g_swaps.size() <= 1 || g_displays->hinged.load() != display || !g_displays->on[display].load();
-    });
+    const bool drained = g_swaps_drained.wait_for(
+        hold, std::chrono::nanoseconds(DuoSwapQueue::kMaxWait), [=] {
+          if (g_swaps.size() <= pending_limit) return true;
+          if (pending_limit == 0 && (!g_duo_swap_queue.current(generation) || !settled_duo_swap_display(display)))
+            return true;
+          return g_displays->hinged.load() != display || !g_displays->on[display].load();
+        });
+    hold.unlock();
+    if (pending_limit == 0 && log_on(Log::kFrames))
+      logf("duo queue: display=%d swap=%u service=%llu us drained=%d",
+           display, swap_id, (unsigned long long)service_ns / 1000, drained);
     return;
   }
   hold.unlock();

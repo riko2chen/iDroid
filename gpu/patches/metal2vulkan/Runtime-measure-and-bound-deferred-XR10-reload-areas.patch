@@ -1,0 +1,516 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Wed, 30 Dec 2026 22:34:57 -0800
+Subject: [PATCH] Runtime: measure and bound deferred XR10 reload areas
+
+Combine the emitted per-draw scissors during eligible reloads. Only a completed deferred rendering may adopt a smaller area, with both XR10 planes preserved. Report aligned baseline and chosen render areas to distinguish a real reduction from granularity or fallback.
+
+M2V_XR10_RENDER_AREA=0 measures bounds and =1 attempts them. Both opt-in arms defer the same classes of rendering; an unset option preserves the current behavior.
+
+Upstream-Status: Pending
+Signed-off-by: Riko <symeonchen@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/pass.rs       |  32 ++++
+ crates/metal2vulkan-runtime/src/pass_trace.rs |  33 ++++
+ .../src/render_encoder.rs                     | 153 +++++++++++++++++-
+ .../metal2vulkan-runtime/src/render_pass.rs   |   7 +
+ .../metal2vulkan-runtime/src/tests/labels.rs  |   1 +
+ .../src/tests/one_path.rs                     |   6 +
+ .../src/tests/two_plane_targets.rs            |  90 ++++++++++-
+ 7 files changed, 316 insertions(+), 6 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass.rs b/crates/metal2vulkan-runtime/src/pass.rs
+index d04bf17b2bd12f95a1551d02d31d5442bfcea413..2c9a56356436101352d5a997c7eac180c1acda4e 100644
+--- a/crates/metal2vulkan-runtime/src/pass.rs
++++ b/crates/metal2vulkan-runtime/src/pass.rs
+@@ -1590,6 +1590,38 @@ impl Pass {
+             .rasterization_samples(self.samples)
+     }
+ 
++    /// A deferred XR10 rendering may bound its LOAD/STORE area to recorded scissors.
++    pub(crate) fn xr10_scissor_stores(&self, desc: &RenderPassDescriptor) -> bool {
++        let first = &desc.color_attachments[0];
++        let format = self
++            .colors
++            .first()
++            .and_then(Option::as_ref)
++            .map(|t| t.texture.descriptor().pixel_format);
++        first.load_action == LoadAction::Load
++            && xr10_persistent_planes(
++                self.planes.len(),
++                format,
++                first.load_action,
++                first.store_action,
++            )
++            && self.samples == vk::SampleCountFlags::TYPE_1
++            && self.layers == 1
++            && !self.resolving
++            && self.depth.is_none()
++            && self.stencil.is_none()
++            && desc.visibility_result_buffer.is_none()
++            && self.planes[0].load == vk::AttachmentLoadOp::LOAD
++            && self.planes[0].store == vk::AttachmentStoreOp::STORE
++            && self
++                .targets()
++                .all(|t| t.stand_in.is_none() && t.ycbcr.is_none())
++            && self.colors.iter().enumerate().all(|(i, t)| {
++                t.as_ref()
++                    .is_none_or(|t| t.load == vk::AttachmentLoadOp::LOAD || self.discard.color(i))
++            })
++    }
++
+     // A scratch clear may be clipped only if it will actually be discarded.
+     // On an interruption, late store or inline fallback, the clear must cover
+     // the full attachment so that resumed draws can read it anywhere.
+diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
+index 12cd3c64bb09435c6fa85f2320193a6d45647871..bf8bd7ed727146b082a97392ef3c5d95b7c83b22 100644
+--- a/crates/metal2vulkan-runtime/src/pass_trace.rs
++++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
+@@ -43,6 +43,7 @@ struct Span {
+     fetches: u32,
+     uses: Vec<(u32, u32, char)>,
+     overflow: bool,
++    area: Option<(vk::Rect2D, Option<vk::Rect2D>, vk::Rect2D, &'static str)>,
+ }
+ 
+ /// A private, bounded query pool. Dropped command buffers never lend out unwritten queries.
+@@ -358,6 +359,18 @@ impl Trace {
+         }
+     }
+ 
++    pub(crate) fn xr10_area(
++        &mut self,
++        baseline: vk::Rect2D,
++        candidate: Option<vk::Rect2D>,
++        chosen: vk::Rect2D,
++        coverage: &'static str,
++    ) {
++        if self.open {
++            self.spans.last_mut().unwrap().area = Some((baseline, candidate, chosen, coverage));
++        }
++    }
++
+     pub(crate) fn interrupt(&mut self) {
+         if self.open {
+             self.spans.last_mut().unwrap().interrupts += 1;
+@@ -419,6 +432,26 @@ impl Trace {
+                 }
+             }
+         }
++        for (i, span) in self.spans.iter().enumerate() {
++            let Some((baseline, candidate, chosen, coverage)) = span.area else {
++                continue;
++            };
++            let _ = write!(line, " xr10area={i}:{coverage}:");
++            let mut rect = |r: vk::Rect2D| {
++                let _ = write!(
++                    line,
++                    "{},{},{}x{}:",
++                    r.offset.x, r.offset.y, r.extent.width, r.extent.height
++                );
++            };
++            rect(baseline);
++            rect(chosen);
++            if let Some(candidate) = candidate {
++                rect(candidate);
++            } else {
++                line.push('-');
++            }
++        }
+         Some(line)
+     }
+ 
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index ab59c6e2bb2c5969c2b6269a7bba4ef2e669f2b5..9daa5af3a0367f8d418fa675128bd825676bfc39 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -1459,6 +1459,7 @@ pub struct RenderCommandEncoder {
+     discard: crate::pass::DiscardMask,
+     /// The first rendering's draws are recording in a secondary.
+     secondary: bool,
++    xr10_scissors: Option<ScissorCoverage>,
+     /// The vertex function's argument tables, then the fragment function's, then a mesh state's
+     /// object function's and mesh function's ([`crate::render::OBJECT`], [`crate::render::MESH`]).
+     tables: Loan<[Tables; TABLES]>,
+@@ -1649,6 +1650,81 @@ pub struct RenderCommandEncoder {
+     dirty_offsets: [u32; TABLES],
+ }
+ 
++// Keep A/B and measurement in the same binary, with no work when unset.
++fn xr10_scissor_mode() -> Option<bool> {
++    static MODE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
++    *MODE.get_or_init(|| match std::env::var("M2V_XR10_RENDER_AREA").as_deref() {
++        Ok("0") => Some(false),
++        Ok("1") => Some(true),
++        _ => None,
++    })
++}
++
++#[derive(Default)]
++struct ScissorCoverage {
++    apply: bool,
++    bounds: Option<[[u32; 2]; 2]>,
++    unknown: bool,
++}
++
++impl ScissorCoverage {
++    fn include(&mut self, [x, y]: [[u32; 2]; 2]) {
++        if x[0] >= x[1] || y[0] >= y[1] {
++            return;
++        }
++        let [nx, ny] = self.bounds.unwrap_or([x, y]);
++        self.bounds = Some([
++            [x[0].min(nx[0]), x[1].max(nx[1])],
++            [y[0].min(ny[0]), y[1].max(ny[1])],
++        ]);
++    }
++
++    fn narrowed(&self, full: vk::Rect2D) -> Option<vk::Rect2D> {
++        let [[x0, x1], [y0, y1]] = self.bounds.filter(|_| !self.unknown)?;
++        let rect = vk::Rect2D {
++            offset: vk::Offset2D {
++                x: x0 as i32,
++                y: y0 as i32,
++            },
++            extent: vk::Extent2D {
++                width: x1 - x0,
++                height: y1 - y0,
++            },
++        };
++        let full_x = full.offset.x as u32;
++        let full_y = full.offset.y as u32;
++        (rect != full
++            && x0 >= full_x
++            && y0 >= full_y
++            && x1 <= full_x + full.extent.width
++            && y1 <= full_y + full.extent.height)
++            .then_some(rect)
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn xr10_scissor_coverage_bounds_each_draw_and_falls_back_on_unknown_draws() {
++    let full = vk::Rect2D {
++        offset: vk::Offset2D { x: 0, y: 0 },
++        extent: vk::Extent2D {
++            width: 192,
++            height: 192,
++        },
++    };
++    let mut coverage = ScissorCoverage::default();
++    assert!(coverage.narrowed(full).is_none());
++    coverage.include([[17, 70], [32, 80]]);
++    coverage.include([[20, 90], [24, 92]]);
++    coverage.include([[0, 0], [0, 192]]);
++    let candidate = coverage.narrowed(full).unwrap();
++    assert_eq!((candidate.offset.x, candidate.offset.y), (17, 24));
++    assert_eq!((candidate.extent.width, candidate.extent.height), (73, 68));
++    assert!(coverage.narrowed(candidate).is_none());
++    coverage.unknown = true;
++    assert!(coverage.narrowed(full).is_none());
++}
++
+ impl CommandBuffer {
+     /// `renderCommandEncoderWithDescriptor:`: begins `descriptor`'s pass, its first barrier, and
+     /// one `vkCmdBeginRendering` at its first command that needs it (the module's docs). The
+@@ -1705,6 +1781,12 @@ impl CommandBuffer {
+             ),
+             Source::Continued(from) => (crate::pass::DiscardMask::EMPTY, from.results.continued()),
+         };
++        let xr10_scissors = xr10_scissor_mode()
++            .filter(|_| matches!(source, Source::New(d) if pass.xr10_scissor_stores(d)))
++            .map(|apply| ScissorCoverage {
++                apply,
++                ..ScissorCoverage::default()
++            });
+         let [width, height] = pass.area;
+         let misses_unflagged = !core.raster_order_all
+             && core.misses_unflagged()
+@@ -1722,6 +1804,7 @@ impl CommandBuffer {
+             command,
+             discard,
+             secondary: false,
++            xr10_scissors,
+             tables,
+             memoryless: false,
+             samples_away: false,
+@@ -6260,6 +6343,10 @@ impl RenderCommandEncoder {
+             true => Some(self.attachment_reads(draws)?),
+             false => None,
+         };
++        // A sampled scratch image could inspect the clear outside the raster region.
++        let samples_scratch = self.xr10_scissors.is_some()
++            && (!self.discard.is_empty() && draws.reads_unbound
++                || reads.as_ref().is_some_and(|r| r.sampled & self.discard.colors != 0));
+         let still = (reads.as_ref()).map_or(vk::ImageAspectFlags::empty(), |reads| reads.still);
+         // Whether the draw reads an attachment through the feedback loop, which sets the loop's
+         // enable to the colour aspect, and every other draw to none.
+@@ -6574,7 +6661,7 @@ impl RenderCommandEncoder {
+         // The rendering begins at the encoder's first draw, after what that draw records outside
+         // it first. Only a draw can need a secondary. An early interruption and a pass
+         // that only clears and resolves stay inline.
+-        if !self.begun && !self.discard.is_empty() {
++        if !self.begun && (!self.discard.is_empty() || self.xr10_scissors.is_some()) {
+             // The pass's first barrier goes into the primary, ahead of the rendering.
+             self.flush_away();
+             let secondary = if let Some(objects) = &self.pass.objects {
+@@ -6596,6 +6683,14 @@ impl RenderCommandEncoder {
+                 self.secondary = true;
+             }
+         }
++        if self.secondary && self.xr10_scissors.is_some() {
++            let bounds = self.drawn_over(self.viewport_count.into());
++            let coverage = self.xr10_scissors.as_mut().unwrap();
++            coverage.unknown |= commands || samples_scratch;
++            if !hidden {
++                coverage.include(bounds);
++            }
++        }
+         self.rendering();
+         // A read in place through input attachments pays the barrier owed inside the rendering,
+         // which the pass's first draw began here: a colour its load cleared owes one too. Where
+@@ -8678,6 +8773,15 @@ impl RenderCommandEncoder {
+         !self.discard.is_empty() && (!self.begun || self.secondary)
+     }
+ 
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    pub(crate) fn xr10_scissors_for_test(&mut self, desc: &RenderPassDescriptor) {
++        assert!(self.pass.xr10_scissor_stores(desc));
++        self.xr10_scissors = Some(ScissorCoverage {
++            apply: true,
++            ..ScissorCoverage::default()
++        });
++    }
++
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) fn interrupt_for_test(&mut self) -> Result<(), Error> {
+         self.ordered()
+@@ -8700,6 +8804,29 @@ impl RenderCommandEncoder {
+             } else {
+                 crate::pass::DiscardMask::EMPTY
+             };
++            // The primary begins only now, after the complete set of draws is known. Any
++            // interruption must preserve the full render area for later inline draws.
++            let full = self.pass.render_area;
++            let result = self.xr10_scissors.as_ref().map(|coverage| {
++                let candidate = finished.then(|| coverage.narrowed(full)).flatten();
++                let status = if !finished {
++                    "interrupt"
++                } else if coverage.unknown {
++                    "unknown"
++                } else if coverage.bounds.is_none() {
++                    "empty"
++                } else if candidate.is_none() {
++                    "baseline"
++                } else {
++                    "bounded"
++                };
++                (candidate, status)
++            });
++            let candidate = result.and_then(|(candidate, _)| candidate);
++            let apply = self.xr10_scissors.as_ref().is_some_and(|c| c.apply);
++            if let Some(rect) = candidate.filter(|_| apply) {
++                self.pass.render_area = rect;
++            }
+             let discarded = if let Some(objects) = &self.pass.objects {
+                 // SAFETY: the primary is outside rendering. The secondary inherited this pass
+                 // and framebuffer. The command buffer keeps the objects until retirement.
+@@ -8719,8 +8846,17 @@ impl RenderCommandEncoder {
+                 }
+                 mask
+             };
++            let chosen = self
++                .xr10_scissors
++                .as_ref()
++                .map(|_| self.first_render_area(discarded));
++            self.pass.render_area = full;
++            let areas = chosen.map(|chosen| (self.first_render_area(discarded), chosen));
+             if let Some(trace) = self.building().pass_trace() {
+                 trace.discard(discarded);
++                if let (Some((baseline, chosen)), Some((candidate, coverage))) = (areas, result) {
++                    trace.xr10_area(baseline, candidate, chosen, coverage);
++                }
+             }
+         } else {
+             // SAFETY: the same primary, recording inline. Commit will report the failed end.
+@@ -8732,6 +8868,21 @@ impl RenderCommandEncoder {
+         self.push_filled = false;
+     }
+ 
++    fn first_render_area(&self, discard: crate::pass::DiscardMask) -> vk::Rect2D {
++        let granularity = self.pass.objects.as_ref().map_or(
++            vk::Extent2D {
++                width: crate::pass::REACH,
++                height: crate::pass::REACH,
++            },
++            |objects| objects.open_granularity(),
++        );
++        crate::pass::align_render_area(
++            self.pass.area_for_stores(discard),
++            granularity,
++            self.pass.reach,
++        )
++    }
++
+     /// Ends the pass's rendering, has `record` record into the command buffer, and begins the
+     /// rendering again, loading what it stored; the rendering's draws since it began are
+     /// unwritten again. Counted in
+diff --git a/crates/metal2vulkan-runtime/src/render_pass.rs b/crates/metal2vulkan-runtime/src/render_pass.rs
+index 3e5c34bf994ea0d1efbb429274bb94d2967f2e73..97b5ad0b75ae1c6e64db894e4191040ae15a726e 100644
+--- a/crates/metal2vulkan-runtime/src/render_pass.rs
++++ b/crates/metal2vulkan-runtime/src/render_pass.rs
+@@ -1132,6 +1132,13 @@ impl Begun {
+         actual
+     }
+ 
++    /// Granularity of the pass object selected for this rendering's actual store operations.
++    pub(crate) fn open_granularity(&self) -> vk::Extent2D {
++        lock(&self.held.open)
++            .as_ref()
++            .map_or(self.held.begin.granularity, |object| object.granularity)
++    }
++
+     unsafe fn start(
+         &self,
+         device: &ash::Device,
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index 52530fd2e422a8bfd939a2e70854baf7983a1eb4..5eae65999247dca6e0b2ea0e13ee0094a787ba7c 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -1431,6 +1431,7 @@ labels! {
+     TransientResolveRecorders = "transient_resolve_recorders",
+     TransientResolveSecondariesFreed = "transient_resolve_secondaries_freed",
+     TransientResolveSecondaryPool = "transient_resolve_secondary_pool",
++    TwoPlaneScissorStores = "two_plane_scissor_stores",
+     TwoPlaneClearScratch = "two_plane_clear_scratch",
+     TwoPlaneClearScratchWithoutRasterOrder = "two_plane_clear_scratch_without_raster_order",
+     TwoPlaneFourColorFetch = "two_plane_four_color_fetch",
+diff --git a/crates/metal2vulkan-runtime/src/tests/one_path.rs b/crates/metal2vulkan-runtime/src/tests/one_path.rs
+index 19f3de36c7e98a5a9926e50357e86a3e6e440621..1c3653f1b532551ebe4a7fc07d258f24c4906153 100644
+--- a/crates/metal2vulkan-runtime/src/tests/one_path.rs
++++ b/crates/metal2vulkan-runtime/src/tests/one_path.rs
+@@ -94,6 +94,12 @@ const ALLOWED: &[(&str, &str)] = &[
+         "metal2vulkan-runtime/src/pass_trace.rs",
+         "std::env::var(\"M2V_TRACE_PASSES\")",
+     ),
++    // Downstream A/B experiment: defer only eligible XR10 reloads, with the same
++    // rendering path in both arms and a single bounded render-area decision.
++    (
++        "metal2vulkan-runtime/src/render_encoder.rs",
++        "*MODE.get_or_init(|| match std::env::var(\"M2V_XR10_RENDER_AREA\").as_deref() {",
++    ),
+     // Unified memory, decided by Vulkan's device type alone (rule 2).
+     (
+         "metal2vulkan-runtime/src/device.rs",
+diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+index f3b525348bc0967e81d95ce1f8232ae30838ffe5..2ca657ae2c58463ee59729dd31e01a8a73a78fcf 100644
+--- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
++++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+@@ -130,14 +130,18 @@ mod on_device {
+         let kernel = (device
+             .new_compute_pipeline_state(&descriptor, |samplers| Ok(vec![0; samplers.len()])))
+         .unwrap_or_else(|e| panic!("{name}: {e}"));
+-        let texels = (SIDE * SIDE) as usize;
+-        let at: Vec<u8> = (0..SIDE)
+-            .flat_map(|y| (0..SIDE).flat_map(move |x| [x, y]))
++        let width = texture.descriptor().width;
++        let height = texture.descriptor().height;
++        let texels = (width * height) as usize;
++        let at: Vec<u8> = (0..height)
++            .flat_map(|y| (0..width).flat_map(move |x| [x, y]))
+             .flat_map(u32::to_le_bytes)
+             .collect();
+-        let mut buffers = Buffers::new(device);
++        let output = vec![0; 16 * texels];
++        let bytes = at.len().next_multiple_of(256) + output.len().next_multiple_of(256);
++        let mut buffers = Buffers::sized(device, bytes as u64);
+         let at = buffers.of(device, &at);
+-        let out = buffers.of(device, &vec![0; 16 * texels]);
++        let out = buffers.of(device, &output);
+         let queue = device.new_command_queue(1).expect("a queue");
+         let command_buffer = queue.command_buffer().expect("a command buffer");
+         let mut encoder =
+@@ -325,6 +329,82 @@ mod on_device {
+         );
+     }
+ 
++    #[test]
++    fn xr10_scissor_stores_preserve_color_and_alpha() {
++        use crate::ScissorRect;
++        let Some(groups) = library(&engine_dir().join("color_groups.ll")) else {
++            return;
++        };
++        let Some(reads) = library(&engine_dir().join("fpv_swizzled_reads.ll")) else {
++            return;
++        };
++        let function =
++            |name| StageSource::Function(FunctionDescriptor::new(groups.function(name).unwrap()));
++        let mut pipeline = RenderPipelineDescriptor::new(function("cg_cover"));
++        pipeline.fragment = Some(function("cg_five"));
++        pipeline.color_attachments[0] = Some(ColorAttachmentDescriptor::new(TWO));
++        each_device(Label::TwoPlaneScissorStores, |name, _, device| {
++            const TEST_SIDE: u32 = 256;
++            let state = state(name, &device, &pipeline);
++            let _indices = device.grant_indices(IndexClass::Texture, 1, 1).unwrap();
++            let mut d = TextureDescriptor::new(TextureType::Type2D, TWO, TEST_SIDE, TEST_SIDE);
++            d.usage = TARGET;
++            d.storage_mode = StorageMode::Shared;
++            let output = device.new_texture(&d, Some(1)).unwrap();
++            let queue = device.new_command_queue(1).unwrap();
++
++            let render = |narrow, interrupt| {
++                let cb = queue.command_buffer().unwrap();
++                let clear = pass(&[Some(&output)], Some(CLEAR));
++                cb.render_command_encoder(&clear).unwrap().end_encoding();
++                let load = pass(&[Some(&output)], None);
++                let mut encoder = cb.render_command_encoder(&load).unwrap();
++                if narrow {
++                    encoder.xr10_scissors_for_test(&load);
++                }
++                encoder.set_render_pipeline_state(&state).unwrap();
++                for x in [4, 36] {
++                    encoder.set_scissor_rect(ScissorRect {
++                        x,
++                        y: 8,
++                        width: 16,
++                        height: 16,
++                    });
++                    encoder
++                        .draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0)
++                        .unwrap();
++                    if interrupt && x == 4 {
++                        encoder.interrupt_for_test().unwrap();
++                    }
++                }
++                encoder.end_encoding();
++                run(name, &cb);
++                let row = u64::from(TEST_SIDE) * 4;
++                let image = u64::from(TEST_SIDE) * row;
++                let mut bytes = vec![0; image as usize];
++                output
++                    .get_bytes(
++                        &mut bytes,
++                        row,
++                        image,
++                        crate::Region {
++                            origin: [0; 3],
++                            size: [TEST_SIDE, TEST_SIDE, 1],
++                        },
++                        0,
++                        0,
++                    )
++                    .unwrap();
++                (bytes, plane_bytes(name, &device, &reads, &output))
++            };
++            let expected = render(false, false);
++            assert_eq!(render(true, false), expected);
++            assert_eq!(render(true, true), expected);
++            assert_eq!(u32::from(expected.1[(8 * TEST_SIDE + 4) as usize]), 64);
++            assert_eq!(u32::from(expected.1[(TEST_SIDE * TEST_SIDE - 1) as usize]), 191);
++        });
++    }
++
+     /// The colour blend takes the stored alpha from the second plane where a
+     /// factor needs it. Check each plane separately, including an alpha-only
+     /// mask, which must still blend the alpha without reading the colour.

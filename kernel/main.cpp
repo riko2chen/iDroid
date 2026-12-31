@@ -66,7 +66,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--panel2 WxH] [--duo-inner-relay] [--duo-cover-relay] [--duo-settings-high-refresh] [--duo-home-high-refresh] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--panel2 WxH] [--duo-inner-relay] [--duo-cover-relay] [--duo-adaptive-queue] [--duo-settings-high-refresh] [--duo-home-high-refresh] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--sileo] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
           "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
@@ -195,6 +195,7 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[i], "--duo-settings-high-refresh")) proc::g_duo_settings_high_refresh = true;
     else if (!strcmp(argv[i], "--duo-home-high-refresh")) proc::g_duo_home_high_refresh = true;
     else if (!strcmp(argv[i], "--duo-cover-relay")) iokit::g_duo_cover_relay = true;
+    else if (!strcmp(argv[i], "--duo-adaptive-queue")) iokit::g_duo_adaptive_queue = true;
     else if (!strcmp(argv[i], "--duo-inner-relay")) iokit::g_duo_inner_relay = true;
     else if (!strcmp(argv[i], "--panel2") && i + 1 < argc) {
       unsigned pw = 0, ph = 0;
