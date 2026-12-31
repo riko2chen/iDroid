@@ -375,3 +375,75 @@ python3 gpu/perf/ca_lab/benchmark.py "$ref/build/hl-vulkan-lab" \
     build/hl-vulkan-lab build/hl-vulkan-lab 11629 918273 4659 773421 20076 \
     >build/ca-benchmark.json
 ```
+
+### 2026-12-31 · main c3754675 integration
+
+The [sync ledger](../../docs/duo-upstream.md) separates upstream history,
+the two open dependencies, adaptations and earlier backports. On this fixture
+the first build at `2b31f0e9` could not start the first guest task. Main's
+#6170 addressed the console error. After the next merge the phone status
+bar default misplaced the inner clock. `cd251c87` restored the split bar
+but the two display widths still interfered with each other during folds.
+
+The following USB runs used a local r29 APK at `075ad957`, version code
+2438, SHA-256 `c54ed75aa12163d2b8ec8bf032415ba94a20761bfb7185ba8bfd7721f2493bbb`.
+The arm64 V2436A was physically open. Panel switches used Android device-state
+overrides. The current profile had the normal core assignments, no GPU counters
+and no diagnostic clock changes. The two runs use the fixed fixture starting
+at seed 345. The entries are full-window presentations from SurfaceFlinger.
+They describe individual cases, with no matched pre-merge control.
+
+| Trial and case | Thermal, battery °C | FPS | p50 / p95 / p99 gap ms | 1% low |
+| --- | --- | ---: | --- | ---: |
+| sync-dual-bar-075a · inner-grids | 1, 32.7–33.0 | 39.37 | 16.67 / 75.02 / 141.71 | 6.24 |
+| sync-dual-bar-075a · cover-home | 1, 33.2–33.3 | 90.66 | 8.33 / 16.66 / 41.65 | 19.51 |
+| sync-panel-bars-075a · inner-settings-fold, scroll | 0, 32.9 | 79.63 | 11.12 / 19.45 / 27.79 | 20.95 |
+| sync-panel-bars-075a · cover-settings-fold, scroll | 0, 32.9–33.0 | 97.59 | 8.33 / 16.66 / 24.99 | 28.81 |
+
+The first two Home trials on the previous APK had invalid cover history.
+Polling every 200 ms alone did not recover it. An input lane at 58% height
+could hit the host handle. Use 74% height for the twelve alternating fixed
+cover gestures and retain the plan with the trace. Do not pair with the old
+route. A separate `sync-cover-lane` run on `cd251c87` reached 96.37 FPS
+on the cover but failed the Home status check on returning from Settings.
+
+On the new APK `sync-bars-075a` stopped because the old Settings probe
+expected the stale inner width on the cover. Replaying both screenshots
+with `71f66b22` rejects the stale clock near 40% and accepts the legible
+clock near 18% only with the indicators at the other edge. Both directions
+of the Settings switch then passed in a separate run. The first Settings
+tap to first new buffer took 328 ms on inner (warm) and 300 ms on cover
+(process state unknown), including input command overhead.
+
+Both multi-case runs above ended with **invalid** handoffs after returning
+from cover Home to inner Today. The small Calendar on the right was missing
+even though the large Today calendar was present. A navigation attempt also
+showed empty App Library groups and only one icon column on the second Home
+grid after returning. No timing from these failures qualifies for promotion.
+The 120 Hz, widget and physical-fold requirements remain open.
+
+### Offline follow-up · constant writes
+
+Two new guest recordings (810135, 533893) collected with the synced kernel
+matched all 16,748,136 admitted pixel pairs, with 24 expected rejections.
+Six alternating rounds of the reference and literal-fill implementations
+above gave median full / active update times of 463 / 193 and 289 / 132 µs
+respectively. These recordings use the same bounded model-tree contract.
+
+Three temporary planner and shader changes tested horizontal grouping
+on the development recording (345), twelve alternating rounds each. All
+three preserved both planes. The planner only grouped contiguous dirty
+tiles of equal inline RGB and alpha on the same row. The CPU packing cost
+was included in the synchronous dispatch window. Times below are µs on
+llvmpipe, paired separately with the ungrouped literal implementation.
+
+| Candidate | Full p50, reference → candidate | Full p95 | Update p50 | Update p95 |
+| --- | ---: | ---: | ---: | ---: |
+| One group loops over each equal run | 221 → 275 | 326 → 346 | 108 → 106 | 146 → 163 |
+| Up to four adjacent stores unrolled | 272 → 231 | 550 → 1106 | 122 → 117 | 264 → 376 |
+| Eight tiles with one lane per column | 250 → 447 | 458 → 773 | 117 → 143 | 188 → 262 |
+
+Grouping did not remove any writes. The extra scan and reduced parallelism
+are possible costs. Host variability is large, particularly for the four-tile
+tail. Keep the original literal path. None of the temporary variants passed
+both full and update latency checks. None went into an APK.
