@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Wed, 30 Dec 2026 20:10:21 -0800
+Subject: [PATCH] Runtime: sample XR10 draw batches with bounded timestamp
+ queries
+
+Upstream-Status: Pending
+Signed-off-by: Riko <symeonchen@gmail.com>
+---
+ crates/metal2vulkan-runtime/src/pass_trace.rs | 102 +++++++++++++++---
+ crates/metal2vulkan-runtime/src/readback.rs   |  26 ++++-
+ .../src/render_encoder.rs                     |   3 +
+ 3 files changed, 112 insertions(+), 19 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
+index 2a1add21968a52e6e707a1c0f9fda49beaeb51c9..e5a0176ee0a3e76f0883b00d5355a6c7c4c928d7 100644
+--- a/crates/metal2vulkan-runtime/src/pass_trace.rs
++++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
+@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::OnceLock;
+ 
+ const MAX_SPANS: u32 = 256;
++const MAX_MARKS: u32 = 256;
+ 
+ #[derive(Default)]
+ struct Span {
+@@ -27,6 +28,8 @@ struct Span {
+ 
+ /// A private, bounded query pool. Dropped command buffers never lend out unwritten queries.
+ pub(crate) struct Trace {
++    batches: bool,
++    marks: Vec<(usize, u32)>,
+     dependencies: bool,
+     pool: vk::QueryPool,
+     recording: u64,
+@@ -36,33 +39,44 @@ pub(crate) struct Trace {
+     truncated: bool,
+ }
+ 
+-fn sampling(value: &str) -> (usize, bool) {
+-    let plain = value.strip_suffix(":deps");
+-    (plain.unwrap_or(value).parse().unwrap_or(0), plain.is_some())
++fn sampling(value: &str) -> (usize, bool, bool) {
++    let batches = value.ends_with(":batch");
++    let plain = value
++        .strip_suffix(":deps")
++        .or_else(|| value.strip_suffix(":batch"));
++    (
++        plain.unwrap_or(value).parse().unwrap_or(0),
++        plain.is_some(),
++        batches,
++    )
+ }
+ 
+-fn sampled() -> Option<bool> {
+-    static STEP: OnceLock<(usize, bool)> = OnceLock::new();
++fn sampled() -> Option<(bool, bool)> {
++    static STEP: OnceLock<(usize, bool, bool)> = OnceLock::new();
+     static NEXT: AtomicUsize = AtomicUsize::new(0);
+-    let (step, dependencies) = *STEP.get_or_init(|| {
++    let (step, dependencies, batches) = *STEP.get_or_init(|| {
+         std::env::var("M2V_TRACE_PASSES")
+             .map(|v| sampling(&v))
+             .unwrap_or_default()
+     });
+-    (step != 0 && NEXT.fetch_add(1, Ordering::Relaxed).is_multiple_of(step)).then_some(dependencies)
++    (step != 0 && NEXT.fetch_add(1, Ordering::Relaxed).is_multiple_of(step))
++        .then_some((dependencies, batches))
+ }
+ 
+ impl Trace {
+     pub(crate) fn sample(device: &ash::Device) -> Option<Box<Self>> {
+-        let dependencies = sampled()?;
++        let (dependencies, batches) = sampled()?;
++        let count = MAX_SPANS * 2 + if batches { MAX_MARKS } else { 0 };
+         let recording = times::host_time();
+         let info = vk::QueryPoolCreateInfo::default()
+             .query_type(vk::QueryType::TIMESTAMP)
+-            .query_count(MAX_SPANS * 2);
++            .query_count(count);
+         // SAFETY: a live device supporting timestamp queries. Failure only skips a sample.
+         let pool = unsafe { device.create_query_pool(&info, None) }.ok()?;
+-        times::reset(device, pool, 0, MAX_SPANS * 2);
++        times::reset(device, pool, 0, count);
+         Some(Box::new(Self {
++            batches,
++            marks: Vec::new(),
+             dependencies,
+             pool,
+             recording,
+@@ -169,6 +183,30 @@ impl Trace {
+         }
+     }
+ 
++    pub(crate) fn mark(&mut self, device: &ash::Device, command: vk::CommandBuffer) {
++        if !self.batches || !self.open || self.marks.len() >= MAX_MARKS as usize {
++            return;
++        }
++        let i = self.spans.len() - 1;
++        let span = &self.spans[i];
++        if span.draws == 0
++            || !span.draws.is_multiple_of(8)
++            || !span.label.contains(",RGB10A82PXR10,")
++        {
++            return;
++        }
++        // SAFETY: each mark has its own reset slot outside the span queries.
++        unsafe {
++            device.cmd_write_timestamp2(
++                command,
++                vk::PipelineStageFlags2::BOTTOM_OF_PIPE,
++                self.pool,
++                MAX_SPANS * 2 + self.marks.len() as u32,
++            )
++        };
++        self.marks.push((i, span.draws));
++    }
++
+     pub(crate) fn dispatch(
+         &mut self,
+         device: &ash::Device,
+@@ -262,6 +300,34 @@ impl Trace {
+         Some(line)
+     }
+ 
++    fn batches_line(&self, core: &Core, line: &mut String) {
++        if self.marks.is_empty() {
++            return;
++        }
++        let mut ticks = vec![0u64; self.marks.len()];
++        // SAFETY: the retired command buffer owns the pool and wrote this prefix.
++        if unsafe { readback::timestamp_range(&core.device, self.pool, MAX_SPANS * 2, &mut ticks) }
++            .is_none()
++        {
++            return;
++        }
++        let mut prev = None;
++        for (j, &(i, n)) in self.marks.iter().enumerate() {
++            if j == 0 || self.marks[j - 1].0 != i {
++                // SAFETY: both timestamps belong to this completed span.
++                prev = unsafe { readback::timestamps(&core.device, self.pool, i as u32 * 2) };
++            }
++            if let Some((start, end)) = prev {
++                let _ = write!(
++                    line,
++                    " batch={i}:{n}:{}:{}",
++                    core.ticks.span(start, ticks[j]),
++                    core.ticks.span(start, end)
++                );
++            }
++        }
++    }
++
+     /// Only successful completions pass a scheduling time. Never read failed or dropped work.
+     pub(crate) fn retire(
+         self,
+@@ -270,11 +336,12 @@ impl Trace {
+         gpu_times: Option<(u64, u64)>,
+         retiring: u64,
+     ) {
+-        if let Some(line) = self.line(scheduled, gpu_times, retiring, |first| {
++        if let Some(mut line) = self.line(scheduled, gpu_times, retiring, |first| {
+             // SAFETY: both queries belong to this sample, now complete. The read never waits.
+             let pair = unsafe { readback::timestamps(&core.device, self.pool, first) };
+             pair.map(|(a, b)| core.ticks.span(a, b))
+         }) {
++            self.batches_line(core, &mut line);
+             let _ = writeln!(std::io::stderr().lock(), "{line}");
+         }
+         // SAFETY: only this recording used the pool. It has retired, or was never submitted.
+@@ -285,6 +352,8 @@ impl Trace {
+ #[test]
+ fn completed_passes_do_not_need_calibration() {
+     let trace = Trace {
++        batches: false,
++        marks: Vec::new(),
+         dependencies: false,
+         pool: vk::QueryPool::null(),
+         recording: 1,
+@@ -374,6 +443,8 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+     ];
+     for (mask, expected) in cases {
+         let mut trace = Trace {
++            batches: false,
++            marks: Vec::new(),
+             dependencies: false,
+             pool: vk::QueryPool::null(),
+             recording: 0,
+@@ -393,10 +464,13 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+ 
+ #[test]
+ fn dependency_sampling_is_opt_in() {
+-    assert_eq!(sampling("4"), (4, false));
+-    assert_eq!(sampling("4:deps"), (4, true));
+-    assert_eq!(sampling("4:oops"), (0, false));
++    assert_eq!(sampling("4"), (4, false, false));
++    assert_eq!(sampling("4:deps"), (4, true, false));
++    assert_eq!(sampling("4:batch"), (4, true, true));
++    assert_eq!(sampling("4:oops"), (0, false, false));
+     let mut trace = Trace {
++        batches: false,
++        marks: Vec::new(),
+         dependencies: true,
+         pool: vk::QueryPool::null(),
+         recording: 1,
+diff --git a/crates/metal2vulkan-runtime/src/readback.rs b/crates/metal2vulkan-runtime/src/readback.rs
+index 727d3c5550db76d6a04cd77f4ea29820c63a997d..74d8533f21586d34e4d4e1b26fe5f722a49f9723 100644
+--- a/crates/metal2vulkan-runtime/src/readback.rs
++++ b/crates/metal2vulkan-runtime/src/readback.rs
+@@ -39,11 +39,27 @@ pub(crate) unsafe fn timestamps(
+     first: u32,
+ ) -> Option<(u64, u64)> {
+     let mut values = [0_u64; 2];
+-    // SAFETY: by the caller; `values` holds two 64-bit results.
+-    let read = unsafe {
+-        device.get_query_pool_results(pool, first, &mut values, vk::QueryResultFlags::TYPE_64)
+-    };
+-    read.ok().map(|()| (values[0], values[1]))
++    // SAFETY: the caller guarantees both slots.
++    unsafe { timestamp_range(device, pool, first, &mut values) }?;
++    Some((values[0], values[1]))
++}
++
++/// Nonblocking timestamps for a contiguous series of diagnostic markers.
++/// Bound: only diagnostic intervals use the values. Unavailable slots skip the sample.
++///
++/// # Safety
++///
++/// The pool belongs to the device and contains `values.len()` queries starting at
++/// `first`. No other thread resets these slots during the read.
++pub(crate) unsafe fn timestamp_range(
++    device: &ash::Device,
++    pool: vk::QueryPool,
++    first: u32,
++    values: &mut [u64],
++) -> Option<()> {
++    // SAFETY: by the caller. Each slot supplies one 64-bit timestamp.
++    unsafe { device.get_query_pool_results(pool, first, values, vk::QueryResultFlags::TYPE_64) }
++        .ok()
+ }
+ 
+ /// Copies `runs` (each an offset in `bytes`, one in `staging`, and a length) from a span of the
+diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
+index 700971c4d4b644ac06c414c005fe4fc349888afb..e7bdf37c3bf1de55445b3ac89d43ee96d7e5f38a 100644
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -7078,6 +7078,9 @@ impl RenderCommandEncoder {
+                 }
+             }
+         }
++        if let Some(trace) = building.pass_trace() {
++            trace.mark(&core.device, command);
++        }
+         // An execution holds its records until the command buffer retires, a generated one its
+         // layout and region too, which leaves the push bytes and the index buffer undefined.
+         // The run's keeps what a command drawn apart uses (`draw_run`).

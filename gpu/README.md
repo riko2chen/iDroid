@@ -571,6 +571,17 @@ because indirect resources, aliasing and non-render operations are not tracked.
 First-use and draw counts are medians. The window sums sampled intervals
 including intermediate work. Do not use this diagnostic to elide a load.
 
+Use `M2V_TRACE_PASSES=8:batch` to include the dependencies and up to
+256 additional GPU timestamps per sampled command buffer. The runtime
+writes a marker after every eighth XR10 draw part. Run
+`python3 gpu/perf/duo_batches.py 1688x1902 host.log` to group uninterrupted
+encoders by load action and draw count. The first interval includes setup and
+prior stalls. The final interval includes any remaining draws and stores.
+These queries can perturb execution. On tiled paths, markers may describe
+only one tile, with the first interval absorbing nearly the entire pass.
+Check against a direct-rendering run before attributing costs. Neither
+draw counts nor timestamp positions reveal sampled texel coordinates.
+
 For a Duo comparison, pass `--env` and `M2V_TRACE_PASSES=4` on separate
 lines in `files/duo/gpu-host.args` on both boots. Save the host log slice
 covering each identical drag as described above. Run
