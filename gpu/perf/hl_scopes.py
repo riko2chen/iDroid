@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Bound CPU work and Metal waits in matched long-swipe intervals."""
+"""Bound CPU work and Metal waits in matched swipe intervals."""
 import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
@@ -83,14 +83,16 @@ def thread_interval(series, lo, hi):
                 wchan=Counter(row[3] for row in series[a:b+1]))
 
 
-def study(directory):
+def study(directory, *, all_swipes=False):
     def lines(name):
         return (directory/name).read_text(errors='replace').splitlines()
     panel, = [name for name in hl_producer.PANELS if name in directory.name.split('-')]
     present, host, kernel = map(lines, ('present.log', 'gpu-host', 'ikernel'))
     data = (directory/'metal-tasks.bin').read_bytes()
-    guest = hl_producer.analyze(host, kernel, present, panel, guest_tasks=data)['guest_encoder']
-    pairs = guest['within_swipe_matched_enqueue_guest_brackets']['pairs']
+    guest = hl_producer.analyze(host, kernel, present, panel, guest_tasks=data,
+                                all_swipes=all_swipes)['guest_encoder']
+    key = hl_producer.bracket_key(all_swipes)
+    pairs = guest[key]['pairs']
     commands = list(scopes((directory/'metal-cpu.bin').read_bytes()))
     cpu = (directory/'sched-pids')
     samples = {}
@@ -120,6 +122,9 @@ def study(directory):
                  if tid == p.tid and a < t1 and b > t0]
         row = dict(previous_swap=prior, next_swap=after,
                    pre_canvas_ms=(t1-t0)/1e6, encoder_tid=p.tid,
+                   canvas_span_ms=(pair['last_pass_guest_end_ns']-t1)/1e6,
+                   post_canvas_ms=(pair['next_guest_submit_ns']-pair['last_pass_guest_end_ns'])/1e6,
+                   submit_gap_ms=(pair['next_guest_submit_ns']-t0)/1e6,
                    metal_scopes_before_canvas_ms=hl_producer.Coverage(spans).elapsed(t0, t1)/1e6)
         if coverage:
             row['home_ms'] = {k: v.elapsed(t0, t1)/1e6 for k, v in coverage.items()}
@@ -133,6 +138,11 @@ def study(directory):
                   intervals=intervals, matched=len(intervals),
                   pre_canvas_ms=quantiles([i['pre_canvas_ms'] for i in intervals]),
                   metal_scopes_before_canvas_ms=quantiles([i['metal_scopes_before_canvas_ms'] for i in intervals]))
+    result.update(cohort=key, pair_status=guest[key]['counts'])
+    if intervals:
+        # The means partition one population. Medians do not add.
+        result['mean_ms'] = {k: sum(i[k] for i in intervals)/len(intervals)
+                             for k in ('pre_canvas_ms', 'canvas_span_ms', 'post_canvas_ms', 'submit_gap_ms')}
     if coverage:
         result['home_before_canvas_ms'] = {
             k: quantiles([i['home_ms'][k] for i in intervals]) for k in coverage}
@@ -150,4 +160,7 @@ def study(directory):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('episodes', type=Path, nargs='+')
-    print(json.dumps({str(d): study(d) for d in parser.parse_args().episodes}))
+    parser.add_argument('--all-swipes', action='store_true',
+                        help='include all consecutive drawn swaps within a swipe command')
+    args = parser.parse_args()
+    print(json.dumps({str(d): study(d, all_swipes=args.all_swipes) for d in args.episodes}))

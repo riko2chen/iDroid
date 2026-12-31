@@ -344,7 +344,12 @@ def guest_bracket_metrics(runs, brackets, cadence):
                 timing={k: millisecond_quantiles(v) for k, v in samples.items()}, pairs=per_pair)
 
 
-def guest_encoder_metrics(data, canvas, long_ms, *, brackets=None, cadence=None):
+def bracket_key(all_swipes):
+    return ('within_swipe_consecutive_guest_brackets' if all_swipes else
+            'within_swipe_matched_enqueue_guest_brackets')
+
+
+def guest_encoder_metrics(data, canvas, long_ms, *, brackets=None, cadence=None, all_swipes=False):
     """Interpret guest-only durations in structurally valid CATASK records."""
     width, height = map(int, canvas.split('x'))
     # Passes append at encoder end. Serial identifies the observed begins.
@@ -407,11 +412,12 @@ def guest_encoder_metrics(data, canvas, long_ms, *, brackets=None, cadence=None)
             changed_cb=sum(gap >= long_ms * NS_PER_MS for gap in changed_cb_gaps)),
     )
     if brackets is not None:
-        result['within_swipe_matched_enqueue_guest_brackets'] = guest_bracket_metrics(runs, brackets, cadence)
+        result[bracket_key(all_swipes)] = guest_bracket_metrics(runs, brackets, cadence)
     return result
 
 
-def analyze(host, kernel, present, panel, *, coverage='unknown', long_ms=50, short_ms=12, guest_tasks=None):
+def analyze(host, kernel, present, panel, *, coverage='unknown', long_ms=50, short_ms=12, guest_tasks=None,
+            all_swipes=False):
     if not 0 < short_ms < long_ms:
         raise ValueError('expected positive short-ms smaller than long-ms')
     markers = [m.groups() for line in present if (m := INPUT.match(line))]
@@ -436,14 +442,22 @@ def analyze(host, kernel, present, panel, *, coverage='unknown', long_ms=50, sho
         overlaps['long_consecutive_drawn'], _ = swipe_overlap(windows['long_consecutive_drawn'], commands, lo)
         overlaps['matched_long_enqueue'], within = swipe_overlap(windows['matched_long_enqueue'], commands, lo)
         windows['within_swipe_command_matched_long_enqueue'] = within
-        guest_brackets = [(anchors[a], anchors[b]) for a, b in within]
+        # Compare steady work and hitches on the same timeline. Keep the
+        # strict long-gap cohort above separate from consecutive submissions.
+        selected = within
+        if all_swipes:
+            _, selected = swipe_overlap(windows['consecutive_drawn'], commands, lo)
+        guest_brackets = [(anchors[a], anchors[b]) for a, b in selected]
         result['swipe_commands'] = dict(count=len(commands), long_intervals=overlaps,
                                         scope='Swipe input command boundaries on CLOCK_MONOTONIC.')
+    if all_swipes and guest_brackets is None:
+        raise ValueError('all-swipes requires swipe command markers')
     if guest_tasks is not None:
-        guest = guest_encoder_metrics(guest_tasks, canvas, long_ms, brackets=guest_brackets, cadence=cadence)
+        guest = guest_encoder_metrics(guest_tasks, canvas, long_ms, brackets=guest_brackets,
+                                      cadence=cadence, all_swipes=all_swipes)
         if guest_brackets is not None:
-            pairs = guest['within_swipe_matched_enqueue_guest_brackets']['pairs']
-            for pair, (a, b) in zip(pairs, windows['within_swipe_command_matched_long_enqueue'], strict=True):
+            pairs = guest[bracket_key(all_swipes)]['pairs']
+            for pair, (a, b) in zip(pairs, selected, strict=True):
                 pair.update(previous_android_enqueue_ns=a, next_android_enqueue_ns=b)
         result['guest_encoder'] = guest
     all_metrics, all_stages, all_events = buffer_metrics(records, lo, hi)

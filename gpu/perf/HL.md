@@ -755,3 +755,148 @@ at status 1. Final layout checks passed, but the endpoint screenshots
 were taken at different times and were not pixel-identical. No warm
 policy is included. Future investigation should separate view creation,
 layout and widget scene work within a genuine change in visible indices.
+
+### Matched Home transitions on the fitted Duo · 2026-12-31 UTC
+
+The starting Home screen confounds panel and destination. The two icon
+pages are both visible on the book. Its next page is Today or App Library.
+Separate those transitions and vertical scrolling before ranking policies.
+On USB with the installed 075ad957 build, use four round trips per row.
+The following plans use the percentages accepted by app-drag.sh.
+
+| Route | Start | First 850 ms swipe | Axis |
+| --- | --- | --- | --- |
+| Icon pages | Cover Home | 82/18/74 | horizontal |
+| App Library | Cover page 2 / inner grids | 82/18/74 or 66/34/74 | horizontal |
+| Today | Cover Home / inner grids | 18/82/74 or 34/66/74 | horizontal |
+| Today scroll | Today at the top | 68/30/50 or 68/30/25 | vertical |
+
+Reverse the first two percentages to return. Check the destinations with
+separate one-way gestures and verify the two-page layout. The device was
+physically closed. Android's temporary open state selected the inner display.
+These measurements do not test hinge motion. For each command use only
+the half-open swipe_begin to swipe_end interval from the monotonic helper.
+Require overlapping SurfaceFlinger snapshots. Count distinct presentations
+of new buffers divided by total command time, including startup. Count gaps
+only within the same command. This denominator differs from window_fps.
+
+| Clean run, thermal status 0 | FPS | p95 gap ms | Gaps ≥50 ms |
+| --- | ---: | ---: | ---: |
+| Cover icons | 101.02 | 16.67 | 1 |
+| Cover Library | 99.20 | 16.66 | 4 |
+| Inner Library | 76.74 | 16.67 | 1 |
+| Cover Today | 80.58 | 19.44 | 4 |
+| Inner Today | 32.50 | 50.02 | 41 |
+| Cover scroll | 58.39 | 41.66 | 14 |
+| Inner scroll | 52.91 | 33.35 | 5 |
+
+Repeat with the baseline trace profile, thermal status 1. Use hl_metrics.gpu
+on complete swap intervals across the input window. For GPU coverage, clip
+the union of calibrated M2V buffer spans to the eight commands. Use consecutive
+drawn swaps within commands to locate adjacent guest submissions by ID.
+The table reports medians for submit gap and scheduled-to-start queue time.
+The latter overlaps GPU work. All durations are ms.
+
+| Trace route | GPU work / swap | XR10 stages / swap | XR10 reload ms / swap | Queue | Submit gap | GPU coverage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cover icons | 6.13 | 1.60 | 1.56 | 0.68 | 8.49 | 58.3% |
+| Cover Library | 7.03 | 4.41 | 3.06 | 3.09 | 8.81 | 66.1% |
+| Inner Library | 13.24 | 5.13 | 6.20 | 62.89 | 12.61 | 90.3% |
+| Cover Today | 11.60 | 7.28 | 4.38 | 27.02 | 11.84 | 80.4% |
+| Inner Today | 12.84 | 3.51 | 5.63 | 9.55 | 36.53 | 44.0% |
+| Cover scroll | 13.59 | 8.56 | 4.53 | 18.30 | 13.52 | 77.2% |
+| Inner scroll | 19.47 | 9.08 | 10.60 | 44.77 | 15.66 | 87.0% |
+
+Of 43 inner Today presentation gaps ≥50 ms during traced swipes, 32 already
+had that gap at enqueue with consecutive IDs. In these 32 intervals the
+median guest submit gap was 62.45 ms and median GPU coverage was 21.9%.
+Seven more first crossed the threshold at send and four at presentation.
+The same panel and resolution fed Library much more regularly. Prioritize
+visibility and scene work before the first canvas encoder on Today entry
+and exit. Reanalysis of the 106 earlier front-d intervals found 4,150 ms of
+tall-list callbacks in 4,312 ms of cell callbacks, taking unions per interval.
+The shape alone cannot establish scene identity.
+
+Inner vertical scrolling sustains a different workload. Of 1,706 XR10
+reload passes with memoryless attachments, 1,565 already marked all such
+slots for final discard. Those passes still cost 7.29 ms per swap. Separate
+persistent target dependencies, effect draws and stalls before considering
+more discard rules. Keep the native widget lifecycle. Each route has one
+sequence per profile. Trace overhead and thermals preclude treating a
+difference between profiles as a speedup. No policy was changed.
+
+### Clipped Today cells on the book · 2026-12-31 UTC
+
+For the original 36.53 ms median (guest swaps 4308 and 4309 of 213
+in-command pairs), Android enqueues were 36.523 ms apart. The first
+host finish was at +2.844 ms. Recorded GPU spans covered 10.679 ms of
+the interval, ending at +12.47 ms. There were 24.05 ms without recorded
+app GPU work before the next enqueue. The trace does not contain
+SpringBoard method timings. GPU time and guest time can overlap.
+
+Collect tasks-home and run `python3 gpu/perf/hl_scopes.py --all-swipes DIR`.
+Use two independent clocks, joining by swap ID. The means of the three
+guest segments add, with Home time a subset of the first segment. A new
+36.446 ms interval (1600 to 1601) split into 32.714 ms before the first
+canvas, 2.981 ms from first begin to last end and 0.751 ms to submit.
+Visibility calls covered 22.592 ms of that first interval. These are
+elapsed spans, including scheduling and waits, not exclusive CPU costs.
+
+An additional local geometry trace logged session-local weak view IDs,
+pre/post index sets, ancestors in window coordinates and intersections
+with clipping ancestors. In the 844 × 951 window, the 430 pt Today list
+at x = −426 extended to +4. The clipping wrapper at −422 was 422 × 831.
+Actual visible width was zero. A request for 0x888888888 set indices
+3, 7, …, 35. These are nine grid slots in one column, not nine widgets.
+An observed hide followed by reactivation there cost 57.9 ms for the
+reactivation alone.
+
+The larger cost came from the two projections alternating even away
+from the edge. In one four-round-trip run, the same Today list had 317
+set changes in 320 calls. There were 158 column-to-row replacements at
+the same position. The column suffixes were 0x888888888, 0xccccccccc,
+0xeeeeeeeee and 0xfffffffff. Today restored 0xfffffff (seven full rows)
+at the top of the list. The list and the clip did not move between
+these calls. On cover, 3 of 1,389 calls changed masks at a fixed
+position. The screen-size effect alone cannot account for this difference.
+
+| Diagnostic inner Today, 8 swipes | Pairs | Pre-canvas | Of which visibility | Canvas span | Tail | Submit gap | FPS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unmodified requests | 154 | 41.83 | 28.90 | 2.36 | 1.31 | 45.49 | 24.09 |
+| Recognize prior exact mask during paging | 243 | 23.81 | 11.93 | 3.62 | 1.30 | 28.72 | 35.87 |
+| Recognize grid extent during partial overlap | 399 | 13.57 | 1.36 | 2.91 | 1.10 | 17.58 | 55.33 |
+
+Reject the exact-mask prototype. It missed retries, and a blank Calendar
+was observed on reopen until another page movement. Causation is unknown.
+The extent prototype was a discovery run. It still had very slow first
+gestures. Its median scheduled-to-GPU interval grew from 8.80 to 32.64 ms.
+The control and first prototype ran at thermal status 0, the last at 1.
+Do not infer input latency or general GPU savings from the higher FPS.
+
+The guarded top-of-list version additionally checked every index in
+each proposed suffix. With normal libraries the four-round-trip / three-
+round-trip results were 60.55 / 60.40 FPS vs 24.99 / 25.10 in an unmodified
+run. P95 presentation gaps were 30.56 / 30.56 vs 83.34 / 75.01 ms.
+First commands were still slow. Battery thermal status was 1 vs 0.
+After a switch, the calendar on the right disappeared on the next
+transition into Today and an icon on the second page was missing on
+return. Reject this build regardless of timing. See the separate
+handoff controls above.
+
+For vertical scroll, classify reloads by memoryless colour slots, the
+final discard mask and interruptions. Only count complete swap intervals.
+A pass duration includes all draws, dependencies and possible stalls.
+
+| Diagnostic | Swaps | GPU busy | XR10 reload | All scratch colours discarded | No scratch colour | Interrupted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unmodified | 295 | 19.90 | 10.87 | 8.03 | 1.75 | 1.09 |
+| Exact mask | 251 | 21.53 | 11.58 | 9.33 | 1.73 | 0.51 |
+| Grid extent | 231 | 22.16 | 11.97 | 9.28 | 1.93 | 0.76 |
+
+All three shadow render-area runs measured zero additional removable
+pixels (2,543 / 2,203 / 2,077 reloads over the full traces). The common
+case has a persistent target and already discards scratch. In the first
+trace 881 such reloads with an unambiguous binding chain cost 48.6%
+of total reload time. Binding chains alone cannot prove a shader's
+read footprint. Do not drop a persistent load, disable a filter or
+force render-pass fusion based on those counters.

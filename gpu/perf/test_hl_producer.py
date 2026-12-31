@@ -111,6 +111,24 @@ class ProducerTest(unittest.TestCase):
         self.assertEqual(bracket['pairs'][0]['last_pass_guest_end_ns'], 60_000_000)
         self.assertEqual(bracket['timing']['last_end_to_next_submit_ms']['p50'], 1)
 
+    def test_all_swipes_includes_short_pairs_and_excludes_crossings(self):
+        host = sum((frame(i, t, t+9, t+8) for i, t in enumerate((100, 112, 124, 136), 1)), [])
+        kernel = [f'duo cadence: display=1 swap={i} submitted={t*24000} requested={t*24000}'
+                  for i, t in enumerate((1, 13, 25, 37), 1)]
+        guest = b''.join(guest_pass(i, i+9, t, t+1, t+2)
+                         for i, t in enumerate((1, 9, 21, 33, 39), 1))
+        present = ['input_start 90000000', 'input_end 150000000',
+                   'swipe_begin 95000000', 'swipe_end 116000000',
+                   'swipe_begin 120000000', 'swipe_end 147000000']
+        result = analyze(host, kernel, present, 'inner', guest_tasks=guest, all_swipes=True)
+        cohort = result['guest_encoder']['within_swipe_consecutive_guest_brackets']
+        self.assertEqual(cohort['counts'], {'measured': 2})
+        self.assertEqual([(p['previous_swap'], p['next_swap']) for p in cohort['pairs']],
+                         [(1, 2), (3, 4)])
+        self.assertEqual(cohort['pairs'][1]['next_android_enqueue_ns'], 136000000)
+        with self.assertRaisesRegex(ValueError, 'swipe command markers'):
+            analyze(host, kernel, present[:2], 'inner', guest_tasks=guest, all_swipes=True)
+
     def test_duplicate_swap_is_ambiguous_and_empty_trace_stays_empty(self):
         host = frame(1, 100, 110, 108) + frame(2, 160, 169, 168)
         present = ['input_start 90000000', 'input_end 180000000', 'sf: ns=108000000', 'sf: ns=168000000']

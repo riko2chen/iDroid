@@ -59,6 +59,14 @@ class Evaluation(unittest.TestCase):
                          {'prefix chain': dict(count=1, ms_per_swap=1),
                           'unresolved': dict(count=1, ms_per_swap=1.5)})
         self.assertNotIn('reload_bindings', costs(row.replace('=3000000 ', '=? ')))
+        self.assertNotIn('reload_paths', costs(row.replace('=3000000 ', '=? ')))
+        scratch = '/1#7,RGBA16Float,Memoryless,DontCare+DontCare>1+0/2#9,R32Float,Memoryless,DontCare+DontCare>1+0'
+        traced = row.replace('@0=2000000', scratch+'~6@0=2000000').replace('@0=3000000', '@1=3000000')
+        self.assertEqual(costs(traced)['reload_paths'],
+                         {'scratch colours discarded': dict(count=1, ms_per_swap=1),
+                          'interrupted': dict(count=1, ms_per_swap=1.5)})
+        self.assertEqual(metrics.reload_path(scratch+'~2:ds', '0'), 'other scratch colour')
+        self.assertEqual(metrics.reload_path(scratch+'~e:d', '0'), 'scratch colours discarded')
 
     def test_hitch_overlap_excludes_partial_traces_and_merges_intervals(self):
         with TemporaryDirectory() as root:

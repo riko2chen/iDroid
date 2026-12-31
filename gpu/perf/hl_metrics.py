@@ -78,6 +78,19 @@ def union(intervals, lo, hi):
     return elapsed
 
 
+def reload_path(desc, interrupts):
+    """Classify a whole pass. Its duration does not isolate attachment IO."""
+    if int(interrupts):
+        return 'interrupted'
+    slots = {int(i) for i in re.findall(r'/(\d+)#\d+,[^,/]+,Memoryless,', desc)}
+    if not slots:
+        return 'no scratch colour'
+    discard = re.search(r'~([0-9a-f]+)(?::[ds]+)?$', desc)
+    if discard and all(int(discard[1], 16) >> i & 1 for i in slots):
+        return 'scratch colours discarded'
+    return 'other scratch colour'
+
+
 def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
     swaps = sorted({int(m[1]) for line in lines if (m := duo_glass.SWAP.search(line))
                     and lo <= int(m[1]) < hi})
@@ -89,6 +102,7 @@ def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
     busy, xr = [], []
     stages, duration = Counter(), Counter()
     reload_counts, reload_ns = Counter(), Counter()
+    paths, path_ns = Counter(), Counter()
     samples = []
     missing = invalid = 0
     for line in lines:
@@ -113,12 +127,16 @@ def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
                 if elapsed is not None:
                     reload_counts[kind] += 1
                     reload_ns[kind] += elapsed
-        for size, desc, _, elapsed in duo_passes.PASS.findall(line):
+        for size, desc, interrupts, elapsed in duo_passes.PASS.findall(line):
             if size == 'R' + canvas and ',RGB10A82PXR10,' in desc.partition('/')[2].partition('/')[0]:
                 action = desc.split(',', 3)[3].partition('>')[0]
                 stages[action] += 1
                 if elapsed != '?':
                     duration[action] += int(elapsed)
+                    if action == 'Load+Store':
+                        path = reload_path(desc, interrupts)
+                        paths[path] += 1
+                        path_ns[path] += int(elapsed)
                 xr.append(start)
     times, _ = duo_passes.analyze(samples, canvas)
     result = dict(swaps=n, valid_buffers=len(busy), missing=missing, invalid=invalid,
@@ -130,6 +148,10 @@ def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
         result['probe'] = True
         return result
     if busy and xr:
+        if paths and paths.total() == stages['Load+Store'] and not missing and not invalid:
+            result['reload_paths'] = {
+                k: dict(count=count, ms_per_swap=round(path_ns[k] / n / 1e6, 3))
+                for k, count in paths.items()}
         if long_enqueues and not missing and not invalid:
             result['long_enqueue_overlap'] = gpu_overlap(busy, long_enqueues)
         if (reload_counts and reload_counts.total() == stages['Load+Store'] and
