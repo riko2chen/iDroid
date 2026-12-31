@@ -13,6 +13,7 @@ HARNESS_PREFIX = r"""
 #include <assert.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,9 @@ struct FakeScreen {
 
 static struct FakeClass *g_classes[32];
 static int g_nclasses;
+static bool g_duo;
+static struct FakeClass g_sub[2], g_meta[2];
+static int g_allocated;
 static bool g_has_island;
 static struct FakeClass *g_orig_provider_result;
 static double g_orig_island_font = 16.0;
@@ -86,6 +90,14 @@ static Class object_getClass(id obj) {
 }
 
 static Class class_getSuperclass(Class cls) { return cls ? cls->superclass : NULL; }
+static Class objc_allocateClassPair(Class base, const char *name, size_t extra) {
+  assert(g_allocated < 2);
+  int i = g_allocated++;
+  g_meta[i] = (struct FakeClass){.name=name, .superclass=base->metaclass};
+  g_sub[i] = (struct FakeClass){.name=name, .superclass=base, .metaclass=&g_meta[i]};
+  return &g_sub[i];
+}
+static void objc_registerClassPair(Class cls) { register_class(cls); }
 static const char *class_getName(Class cls) { return cls ? cls->name : "nil"; }
 
 static Method class_getInstanceMethod(Class cls, SEL name) {
@@ -245,7 +257,13 @@ static struct FakeClass cls_side_meta, cls_side;
 static struct FakeClass cls_element_meta, cls_element;
 
 static void reset_env(const char *camera_hole, bool register_dynamic_base) {
-  unsetenv("IDROID_DUAL_PANEL");
+  if (g_duo) setenv("IDROID_DUAL_PANEL", "1", 1);
+  else unsetenv("IDROID_DUAL_PANEL");
+  g_allocated = 0;
+  for (int i = 0; i < 2; ++i) {
+    panelBar[i] = NULL;
+    atomic_store(&panelWidth[i], 0);
+  }
   if (camera_hole) setenv("IDROID_CAMERA_HOLE", camera_hole, 1);
   else unsetenv("IDROID_CAMERA_HOLE");
 
@@ -393,6 +411,7 @@ static double call_font(Class cls) {
 }
 
 static void assert_near(double a, double b) {
+  if (fabs(a-b) >= 1e-6) fprintf(stderr, "actual=%f expected=%f\n", a, b);
   assert(fabs(a - b) < 1e-6);
 }
 
@@ -488,16 +507,36 @@ int main(void) {
 
   // 8. Dual panel capability does not imply a phone-sized island on both
   // displays. Keep a native provider when folding back to the cover.
+  g_duo = true;
   reset_env(NULL, true);
-  setenv("IDROID_DUAL_PANEL", "1", 1);
   g_has_island = true;
   g_orig_provider_result = &cls_split1170;
   assert(call_provider(&s390) == &cls_split1170);
-  g_orig_provider_result = NULL;
-  assert(call_provider(&s360) == &cls_split_wide);
-  assert(!besideIsland);
   g_orig_provider_result = &cls_native_island;
   assert(call_provider(&s393) == &cls_native_island);
+  struct FakeScreen book = {844, 951, 2}, rotated = {951, 844, 2};
+  for (int order = 0; order < 2; ++order) {
+    reset_env(NULL, true);
+    g_has_island = true;
+    g_orig_provider_result = NULL;
+    Class first = call_provider(order ? &s390 : &book);
+    Class second = call_provider(order ? &book : &s390);
+    assert(first != second && !besideIsland);
+    Class outer = order ? first : second, inner = order ? second : first;
+    assert(call_provider(&rotated) == inner);
+    assert(call_provider(&s390) == outer);
+    // The fake Split1170_Wide implements its own font. Keep it, and
+    // separately test the fallback that applies when the method is inherited.
+    assert_near(call_font(outer), 16);
+    assert_near(call_font(inner), 16);
+    assert_near(fontSize((id)outer, NULL), kFont * 390 / kWidth);
+    assert_near(fontSize((id)inner, NULL), kFont * 844 / kWidth);
+    struct FakeClass a = {.metaclass=outer}, b = {.metaclass=inner};
+    assert_near(leading((id)&a, NULL), kCentre * 390 / kWidth);
+    assert_near(trailing((id)&b, NULL), kCentre * 844 / kWidth);
+    assert_near(notch((id)&a, NULL).width, kIsland * 390 / kWidth);
+    assert_near(notch((id)&b, NULL).width, kIsland * 844 / kWidth);
+  }
   puts("StatusBarTest OK");
   return 0;
 }

@@ -4,6 +4,7 @@
 #import <objc/runtime.h>
 #include <dlfcn.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,11 +39,30 @@ static double line;    // the camera hole's centre, or 0
 static double holeWidth, holeHeight;
 static double areaScale;  // pixels of a point
 
-static bool ours(id provider) { return across > 0 && object_getClass(provider) == split; }
+// SpringBoard can keep both providers alive and consult the old one after
+// choosing the next display. Font size is a class method. Give each Duo
+// fallback its own subclass and bind its width once, in either boot order.
+static Class panelBar[2];
+static _Atomic(double) panelWidth[2];
+
+static double barWidth(Class cls) {
+  if (cls == split) return across;
+  for (int i = 0; i < 2; ++i)
+    if (cls && cls == panelBar[i]) return atomic_load(&panelWidth[i]);
+  return 0;
+}
 
 static Class ourProvider(id screen) {
   struct Box r = ((struct Box (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
-  across = r.width < r.height ? r.width : r.height;
+  double width = r.width < r.height ? r.width : r.height;
+  if (width > 0 && !line) {
+    for (int i = 0; i < 2 && panelBar[i]; ++i) {
+      double seen = 0;
+      if (atomic_compare_exchange_strong(&panelWidth[i], &seen, width) || seen == width)
+        return panelBar[i];
+    }
+  }
+  across = width;
   areaScale = ((double (*)(id, SEL))objc_msgSend)(screen, sel_registerName("scale"));
   return split;
 }
@@ -82,20 +102,26 @@ static Class provider(id self, SEL cmd, id screen, id info) {
 // The items are centred 7.74 points above the bottom of the notch.
 static struct Box notch(id self, SEL cmd) {
   struct Box r = originalNotch(self, cmd);
-  if (!ours(self)) return r;
-  double width = kIsland * across / kWidth;
-  return (struct Box){(across - width) / 2, 0, width, (line > 0 ? line : 24) + 7.74};
+  double span = barWidth(object_getClass(self));
+  if (!(span > 0)) return r;
+  double width = kIsland * span / kWidth;
+  return (struct Box){(span - width) / 2, 0, width, (line > 0 ? line : 24) + 7.74};
 }
 
 static double leading(id self, SEL cmd) {
-  return ours(self) ? kCentre * across / kWidth : originalLeading(self, cmd);
+  double span = barWidth(object_getClass(self));
+  return span > 0 ? kCentre * span / kWidth : originalLeading(self, cmd);
 }
 
 static double trailing(id self, SEL cmd) {
-  return ours(self) ? kCentre * across / kWidth : originalTrailing(self, cmd);
+  double span = barWidth(object_getClass(self));
+  return span > 0 ? kCentre * span / kWidth : originalTrailing(self, cmd);
 }
 
-static double fontSize(id self, SEL cmd) { return across > 0 ? kFont * across / kWidth : 15; }
+static double fontSize(id self, SEL cmd) {
+  double span = barWidth((Class)self);
+  return span > 0 ? kFont * span / kWidth : 15;
+}
 
 static double islandFontSize(id self, SEL cmd) {
   return across > 0 ? kFont * across / kWidth : originalIslandFontSize(self, cmd);
@@ -249,6 +275,14 @@ __attribute__((constructor)) static void installStatusBar(void) {
   originalLeading = replace(fixed, "leadingCenteringEdgeInset", leading);
   originalTrailing = replace(fixed, "trailingCenteringEdgeInset", trailing);
   class_addMethod(object_getClass(split), sel_registerName("baseFontSize"), (IMP)fontSize, "d16@0:8");
+  if (getenv("IDROID_DUAL_PANEL") && !line) {
+    for (int i = 0; i < 2; ++i) {
+      Class cls = objc_allocateClassPair(split, i ? "IDroidDuoBarB" : "IDroidDuoBarA", 0);
+      if (!cls) break;
+      objc_registerClassPair(cls);
+      panelBar[i] = cls;
+    }
+  }
   originalProvider = replace(object_getClass(fixed), select, provider);
   if (!(line > 0)) return;
   Class metrics = objc_lookUpClass("SBUISystemApertureLayoutMetrics");
