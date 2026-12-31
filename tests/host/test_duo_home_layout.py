@@ -24,15 +24,21 @@ UIKIT = r"""
 @property(retain) UIScreen *screen;
 @end
 
-@interface UIWindow : NSObject
-@property(retain) UIWindowScene *windowScene;
-@end
-
+@class UIWindow;
 @interface UIView : NSObject
 @property CGRect bounds;
 @property CGPoint center;
 @property BOOL clipsToBounds;
+@property BOOL hidden;
+@property(assign) UIView *superview;
+@property(assign) UIWindow *window;
+- (CGRect)convertRect:(CGRect)rect toView:(UIView *)view;
 @end
+
+@interface UIWindow : UIView
+@property(retain) UIWindowScene *windowScene;
+@end
+
 """
 
 HARNESS = r"""
@@ -47,6 +53,39 @@ HARNESS = r"""
 @implementation UIWindow
 @end
 @implementation UIView
+- (CGRect)convertRect:(CGRect)rect toView:(UIView *)view {
+  return CGRectOffset(rect, self.center.x - rect.size.width / 2, self.center.y - rect.size.height / 2);
+}
+@end
+@interface SBIconScrollView : UIView
+@end
+@implementation SBIconScrollView
+@end
+@interface _SBRootFolderLayoutWrapperView : UIView
+@end
+@implementation _SBRootFolderLayoutWrapperView
+@end
+@interface _SBHTodayContentView : UIView
+@end
+@implementation _SBHTodayContentView
+@end
+@interface SBIconListView : UIView
+@property BOOL isEditing;
+@end
+@implementation SBIconListView
+@end
+
+@interface SBFolderView : UIView
+@property CGRect proposed;
+@property NSUInteger calls;
+@end
+@implementation SBFolderView
+- (CGRect)_visibleRectForListView:(UIView *)list containerView:(UIView *)pager
+    effectiveContainerSlotRects:(id)slots iconVisibilityHandling:(NSInteger)mode
+    numberOfInitialIconPagesToPreferVisible:(NSUInteger)preferred {
+  self.calls++;
+  return self.proposed;
+}
 @end
 
 @interface SBHomeScreenController : NSObject
@@ -67,7 +106,7 @@ HARNESS = r"""
 // The guest supplies an opaque const pointer. Only its tag is relevant here.
 struct SBRootFolderViewMetrics { CGRect frame; };
 
-@interface SBRootFolderView : UIView
+@interface SBRootFolderView : SBFolderView
 @property(retain) UIView *leadingCustomViewWrapperView;
 @property(retain) UIView *trailingCustomViewWrapperView;
 @property(retain) UIView *dockView;
@@ -196,6 +235,79 @@ static void testEndPages(void) {
   assert(library.bounds.size.height == 914 && !library.clipsToBounds);
 }
 
+static void testToday(void) {
+  UIWindow *win = [UIWindow new];
+  win.bounds = CGRectMake(0, 0, 844, 951);
+  UIView *page = [_SBRootFolderLayoutWrapperView new];
+  page.superview = [SBIconScrollView new];
+  page.bounds = CGRectMake(0, 0, 422, 831);
+  page.clipsToBounds = YES;
+  UIView *scroll = [UIView new];
+  scroll.superview = [UIView new];
+  scroll.superview.superview = page;
+  SBIconListView *list = [SBIconListView new];
+  list.bounds = CGRectMake(0, 0, 430, 2066.5);
+  list.superview = [_SBHTodayContentView new];
+  list.superview.superview = scroll;
+  list.window = win;
+  SBRootFolderView *root = [SBRootFolderView new];
+  root.window = win;
+  root.bounds = page.superview.bounds = win.bounds;
+  CGRect (^rect)(void) = ^{
+    return [root _visibleRectForListView:list containerView:page.superview
+        effectiveContainerSlotRects:nil iconVisibilityHandling:1 numberOfInitialIconPagesToPreferVisible:0];
+  };
+  root.proposed = CGRectMake(426, 0, 4, 951);
+  page.center = CGPointMake(-211, 415.5);
+  list.center = CGPointMake(-211, 1033.25);
+  assert(CGRectIsEmpty(rect()));
+  CGRect reserved = [root _visibleRectForListView:list containerView:page.superview
+      effectiveContainerSlotRects:nil iconVisibilityHandling:1 numberOfInitialIconPagesToPreferVisible:1];
+  assert(CGRectEqualToRect(reserved, root.proposed));
+  page.center = CGPointMake(-210.5, 415.5);
+  list.center = CGPointMake(-210.5, 1033.25);
+  assert(CGRectEqualToRect(rect(), CGRectMake(4, 0, 422, 831)));
+  root.proposed = CGRectZero;
+  assert(CGRectIsEmpty(rect()));
+  page.center = CGPointMake(211, 415.5);
+  list.center = CGPointMake(211, 1033.25 - 74);
+  root.proposed = CGRectMake(4, 74, 426, 951);
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  page.center = CGPointMake(111, 415.5);
+  list.center = CGPointMake(111, 1033.25 - 74);
+  root.proposed = CGRectMake(104, 74, 326, 951);
+  assert(CGRectEqualToRect(rect(), CGRectMake(4, 74, 422, 831)));
+  list.center = CGPointMake(112, 1033.25 - 74);
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  list.center = CGPointMake(111, 1033.25 - 74);
+  list.isEditing = YES;
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  list.isEditing = NO;
+  page.clipsToBounds = NO;
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  list.superview = page.superview;
+  list.bounds = CGRectMake(0, 0, 430, 932);
+  list.center = CGPointMake(633, 475.5);
+  root.proposed = CGRectMake(0, 0, 4, 932);
+  assert(CGRectEqualToRect(rect(), list.bounds));
+  list.hidden = YES;
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  list.hidden = NO;
+  SBFolderView *other = [SBFolderView new];
+  other.bounds = win.bounds;
+  other.window = win;
+  other.proposed = root.proposed;
+  CGRect untouched = [other _visibleRectForListView:list containerView:page.superview
+      effectiveContainerSlotRects:nil iconVisibilityHandling:1 numberOfInitialIconPagesToPreferVisible:0];
+  assert(CGRectEqualToRect(untouched, other.proposed) && other.calls == 1);
+  list.center = CGPointMake(633.5, 475.5);
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  list.center = CGPointMake(633, 475.5);
+  win.bounds = CGRectMake(0, 0, 390, 914);
+  assert(CGRectEqualToRect(rect(), root.proposed));
+  assert(root.calls == 13);
+}
+
 int main(int argc, char **argv) {
   @autoreleasepool {
     assert(argc == 2);
@@ -203,6 +315,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "disabled")) testSlots(NO);
     else if (!strcmp(argv[1], "list")) testListFrame();
     else if (!strcmp(argv[1], "end-pages")) testEndPages();
+    else if (!strcmp(argv[1], "today")) testToday();
     else return 1;
   }
   return 0;
@@ -258,6 +371,9 @@ class DuoHomeLayoutTest(unittest.TestCase):
 
     def test_today_and_library_fit_above_dock(self):
         self.run_case("end-pages")
+
+    def test_today_uses_clipped_viewport_and_centered_slot(self):
+        self.run_case("today")
 
 
 if __name__ == "__main__":

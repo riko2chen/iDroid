@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -102,6 +103,55 @@ static BOOL scrollDock(UIView *folder, SEL cmd) {
   return uprightBook(folder) ? NO : originalScrollDock(folder, cmd);
 }
 
+// The pager intersects the list with the whole window. Today also has a
+// vertical viewport inside a clipped half-page. Use its rows for the
+// duration of the horizontal reveal. Leave settled vertical scrolling alone.
+static CGRect (*originalVisible)(UIView *, SEL, UIView *, UIView *, id, NSInteger, NSUInteger);
+static CGRect visibleRect(UIView *folder, SEL cmd, UIView *list, UIView *pager, id slots,
+                          NSInteger handling, NSUInteger preferred) {
+  CGRect r = originalVisible(folder, cmd, list, pager, slots, handling, preferred);
+  if (!pthread_main_np() || handling != 1 || preferred || !uprightBook(folder) ||
+      ![pager isKindOfClass:objc_lookUpClass("SBIconScrollView")] || !uprightBook(pager) ||
+      !uprightBook(list.window) || list.window != folder.window ||
+      object_getClass(list) != objc_lookUpClass("SBIconListView") ||
+      ((BOOL (*)(id, SEL))objc_msgSend)(list, sel_registerName("isEditing"))) return r;
+  CGRect frame = [list convertRect:list.bounds toView:list.window];
+  // Rects below are in an upright, unscaled window. Keep native results
+  // through changes of coordinate space during a fold or a zoom.
+  if (list.window.bounds.origin.x || list.window.bounds.origin.y ||
+      list.bounds.origin.x || list.bounds.origin.y ||
+      frame.size.width != list.bounds.size.width || frame.size.height != list.bounds.size.height)
+    return r;
+  CGFloat width = folder.bounds.size.width / 2;
+  // On return from the cover, a centered second grid can be assigned
+  // only its left column. Never expand a hidden or moving page.
+  if (list.superview == pager && frame.size.width >= width && frame.size.width < width * 2 &&
+      !list.hidden && !list.window.hidden &&
+      frame.origin.x + frame.size.width / 2 == width * 1.5 &&
+      frame.origin.y >= 0 && frame.origin.y + frame.size.height <= folder.bounds.size.height &&
+      r.size.width > 0 && r.size.width < width && r.size.height == frame.size.height)
+    return list.bounds;
+  if (![list.superview isKindOfClass:objc_lookUpClass("_SBHTodayContentView")]) return r;
+  UIView *wrapper = list.superview.superview.superview.superview;
+  if (![wrapper isKindOfClass:objc_lookUpClass("_SBRootFolderLayoutWrapperView")] ||
+      wrapper.superview != pager || !wrapper.clipsToBounds) return r;
+  CGRect box = [wrapper convertRect:wrapper.bounds toView:list.window];
+  if (box.size.width != width || box.origin.y != 0 || box.origin.x >= 0 ||
+      box.size.height <= 0 || box.size.height >= folder.bounds.size.height ||
+      frame.origin.x + frame.size.width / 2 != box.origin.x + width / 2 ||
+      frame.size.width < width || frame.size.height <= box.size.height)
+    return r;
+  // The list overhangs the wrapper by four points on each side. At the
+  // page boundary there are no visible columns. During a reveal keep
+  // the same rows eligible as the nested scroll view, without changing
+  // its offset, the actual clip or any widget's visibility callbacks.
+  if (box.origin.x + width <= 0) return CGRectMake(0, 0, 0, 0);
+  if (!(r.size.width > 0 && r.size.height > 0)) return r;
+  CGFloat top = MAX(0, -frame.origin.y);
+  CGFloat end = MIN(frame.size.height, box.size.height - frame.origin.y);
+  return end <= top ? r : CGRectMake(box.origin.x - frame.origin.x, top, width, end - top);
+}
+
 static Method exact(Class owner, const char *name, const char *encoding) {
   Method m = owner ? class_getInstanceMethod(owner, sel_registerName(name)) : NULL;
   return m && !strcmp(method_getTypeEncoding(m), encoding) ? m : NULL;
@@ -135,4 +185,15 @@ __attribute__((constructor)) static void installDuoHomeLayout(void) {
   originalLeading = (void *)method_setImplementation(lead, (IMP)layoutLeading);
   originalTrailing = (void *)method_setImplementation(trail, (IMP)layoutTrailing);
   originalScrollDock = (void *)method_setImplementation(scroll, (IMP)scrollDock);
+
+  // The implementation can be inherited. Leave all non-root folders alone.
+  SEL selector = sel_registerName("_visibleRectForListView:containerView:effectiveContainerSlotRects:"
+                                 "iconVisibilityHandling:numberOfInitialIconPagesToPreferVisible:");
+  const char *type = "{CGRect={CGPoint=dd}{CGSize=dd}}56@0:8@16@24@32q40Q48";
+  Method rect = exact(folder, sel_getName(selector), type);
+  if (rect && exact(objc_lookUpClass("SBIconListView"), "isEditing", "B16@0:8")) {
+    originalVisible = (void *)method_getImplementation(rect);
+    if (!class_addMethod(folder, selector, (IMP)visibleRect, type))
+      method_setImplementation(rect, (IMP)visibleRect);
+  }
 }
