@@ -12,7 +12,9 @@ src=gpu/perf/ca_lab
 "$ndk/shader-tools/darwin-x86_64/glslc" "$src/tile.comp" -o "$out/tile.spv"
 clang++ -std=c++20 -O3 -Wall -Wextra -Werror -Wno-missing-field-initializers \
     -idirafter "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include" \
-    "$src/compare.cpp" "$vk/libvulkan.dylib" -Wl,-rpath,@executable_path -o "$out/compare"
+    -DLAB_QUARTZCORE -fobjc-arc "$src/compare.cpp" "$src/quartz.mm" \
+    -framework Foundation -framework QuartzCore -framework CoreGraphics \
+    "$vk/libvulkan.dylib" -Wl,-rpath,@executable_path -o "$out/compare"
 export VK_DRIVER_FILES="$vk/lvp_icd.json"
 export DYLD_LIBRARY_PATH="$PWD/$out:$vk"
 "$out/compare" "$out/tile.spv" "${1:-345}"

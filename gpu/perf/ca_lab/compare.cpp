@@ -4,9 +4,14 @@
 #include <vulkan/vulkan.h>
 
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <random>
 #include <stdexcept>
+
+#ifdef LAB_QUARTZCORE
+void compare_ca(lab::Scene&, const std::function<void(unsigned)>&, unsigned);
+#endif
 
 namespace {
 using namespace lab;
@@ -174,7 +179,7 @@ int main(int argc, char** argv) try {
                                      VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
   VkCommandBuffer cb;
   vk(vkAllocateCommandBuffers(device, &alloc, &cb));
-  compare(scene, [&](unsigned n) {
+  auto dispatch = [&](unsigned n) {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     vk(vkBeginCommandBuffer(cb, &begin));
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
@@ -190,7 +195,12 @@ int main(int argc, char** argv) try {
     submit.pCommandBuffers = &cb;
     vk(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
     vk(vkQueueWaitIdle(queue));
-  }, std::stoul(argv[2]));
+  };
+  const unsigned seed = std::stoul(argv[2]);
+  compare(scene, dispatch, seed);
+#ifdef LAB_QUARTZCORE
+  compare_ca(scene, dispatch, seed);
+#endif
   vkDestroyCommandPool(device, commands, nullptr);
   vkDestroyDescriptorPool(device, pool, nullptr);
   vkDestroyPipeline(device, pipeline, nullptr);

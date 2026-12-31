@@ -253,3 +253,20 @@ A replacement compositor first needs a read-only reference stream from
 before rasterization, including per-layer time, transforms, clipping, masks,
 filters, texture generations and cross-process ordering. Preserve CA and
 compare shadow output before considering any switch.
+
+### Checking an independent QuartzCore reference
+
+The macOS command above also runs a controlled, offscreen `CALayer` tree.
+The program reads layer state before rasterization and checks **every** output
+pixel against a separate `renderInContext:` bitmap, including clean tiles.
+The three layers exercise movement behind a card, removal and reinsertion,
+edge clipping and transparency. Rounded corners and subpixel translations
+must reject the whole frame. A rejected frame invalidates the cache.
+
+This is a restricted color test. The reference is premultiplied sRGB8 with
+primary endpoints and one translucent layer. For those values the comparison
+maps a channel byte to `384 + 2 * byte` and checks alpha separately.
+The synthetic signed-code tests still exercise the wider logical range.
+Neither oracle establishes equality for an arbitrary guest XR10 shader.
+The model tree is local to the test. The [CA integration study](CA_TAKEOVER.md)
+describes the missing scene and resource information for a SpringBoard frame.
