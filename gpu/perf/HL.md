@@ -270,3 +270,29 @@ The synthetic signed-code tests still exercise the wider logical range.
 Neither oracle establishes equality for an arbitrary guest XR10 shader.
 The model tree is local to the test. The [CA integration study](CA_TAKEOVER.md)
 describes the missing scene and resource information for a SpringBoard frame.
+
+### Offline trial · opaque visibility, 2026-12-31 UTC
+
+| Item | Observation |
+| --- | --- |
+| Reference | `de4a72e9`, the unpruned planner. macOS, emulator llvmpipe (LLVM 21.1.4, 128 bits), 509 × 457, 8 × 8 tiles. |
+| Hypothesis | A solid with alpha 255 that covers every valid pixel of a tile removes all dependence on earlier layers in the supported source-over model. A stationary solid can also hide damage. |
+| Change | In `ca_lab/scene.h`, replace the layer mask and dirty bit on that proof. Keep the covering layer's own change. Old extents, partial coverage and translucent layers cannot reset either value. |
+| Failure cases | The initial native comparison rejected unintended half-pixel positions and caught reversed bitmap rows. Use integral edges and an explicit context transform. Fractional edges and rounded corners still reject. |
+| Reproduction | Run `gpu/perf/ca_lab/run-mac.sh SEED` at both revisions. Development seed 345, held-out seeds 11629, 918273, 4659, 773421, 20076. These vary positions within the same scene family. |
+| Correctness | All 41,870,340 held-out native pixel comparisons matched. All 60 unsupported frames rejected. A repeat reproduced every count. Separate signed-code comparisons also passed. |
+| Decision | Keep the algorithm in the offline lab. No change to guest or display code. For rollback, use the planner from the reference revision. |
+
+Counts below sum the five held-out runs. Each layer visit is one set bit
+in a dispatched tile's mask. A new generation or a rejected prior frame
+requires a full pass. All runs compare whole images.
+
+| Work | Reference | Candidate | Reduction |
+| --- | ---: | ---: | ---: |
+| Layer visits during full passes | 50,082 | 47,381 | 5.39% |
+| Layer visits during updates | 28,254 | 22,744 | 19.50% |
+| Dispatched tiles, all passes | 322,503 | 319,827 | 0.83% |
+
+Most output tiles still need a write. These counters cannot establish
+device bandwidth, XR10 timing or FPS. Textured, sampled or filtered layers
+would need independent evidence of coverage, opacity and input dependencies.

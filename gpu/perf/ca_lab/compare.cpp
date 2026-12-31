@@ -22,6 +22,31 @@ void vk(VkResult r) {
   if (r != VK_SUCCESS) throw std::runtime_error("Vulkan error " + std::to_string(r));
 }
 
+// Isolate cases that random motion rarely hits exactly. Check that we
+// actually remove work as well as preserving the complete output.
+void check_occlusion(Scene& s) {
+  Layer bottom{0,0,tile,tile,{38,0,0,128}};
+  Layer top{0,0,tile,tile,{0,80,0,255}};
+  const Stack original{bottom,top};
+  bottom.src[0]++;
+  check(plan(s, original, {bottom,top}, true, true) == 0);
+  check(plan(s, original, {bottom}, true, true) == 1 && s.tiles[0].mask == 1);
+  top.src[1]++;
+  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask == 2);
+  top.src[3] = 254;
+  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask == 3);
+  top.src[3] = 255;
+  --top.right;
+  check(plan(s, original, {bottom,top}, true, true) == 1 && s.tiles[0].mask == 3);
+  // Partial final tile and the highest layer bit.
+  Stack edge(32, {width-1,height-1,width,height,{1,2,3,255}});
+  edge.back().x = (cols-1)*tile;
+  edge.back().y = (rows-1)*tile;
+  check(plan(s, {}, edge, true, true) == 1 && s.tiles[0].mask == (1u << 31));
+  check(plan(s, edge, edge, false, true) == cols*rows);
+  check(s.tiles[cols*rows-1].mask == (1u << 31));
+}
+
 // Independent scalar oracle. Paint bottom-up in stored code space and compare
 // all pixels, including those outside the predicted damage.
 void verify(const Scene& s, const Stack& stack, int frame) {
@@ -197,6 +222,7 @@ int main(int argc, char** argv) try {
     vk(vkQueueWaitIdle(queue));
   };
   const unsigned seed = std::stoul(argv[2]);
+  check_occlusion(scene);
   compare(scene, dispatch, seed);
 #ifdef LAB_QUARTZCORE
   compare_ca(scene, dispatch, seed);

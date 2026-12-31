@@ -24,8 +24,8 @@ static_assert(sizeof(Layer) == 32 && sizeof(Tile) == 16 && cols*rows <= 4096);
 using Stack = std::vector<Layer>;
 
 // An ordinal is part of the layer identity. Mark both old and new extents,
-// including disappeared layers. Every dirty tile reads the entire current
-// stack intersecting it. No previous color or alpha is needed inside the tile.
+// including disappeared layers. A fully covering, opaque source overwrites
+// both planes. No previous color or alpha is needed inside a dirty tile.
 inline int plan(Scene& s, const Stack& old, const Stack& now, bool valid, bool supported) {
   if (!supported || now.size() > 32 || old.size() > 32) return -1;
   for (auto& l : now) {
@@ -40,8 +40,18 @@ inline int plan(Scene& s, const Stack& old, const Stack& now, bool valid, bool s
     if (x0 >= x1 || y0 >= y1) return;
     for (int y = y0/tile; y <= (y1-1)/tile; ++y) {
       for (int x = x0/tile; x <= (x1-1)/tile; ++x) {
-        dirty[y*cols+x] |= change;
-        masks[y*cols+x] |= bit;
+        const int at = y*cols+x;
+        // Scan in painter order. Only a *current* solid can hide earlier
+        // writes. Its own change must survive even when its old box moved.
+        // Clip the last tile to the actual surface, including the 1px edge.
+        if (bit && l.src[3] == 255 && x0 <= x*tile && y0 <= y*tile &&
+            x1 >= std::min((x+1)*tile, width) && y1 >= std::min((y+1)*tile, height)) {
+          dirty[at] = change;
+          masks[at] = bit;
+        } else {
+          dirty[at] |= change;
+          masks[at] |= bit;
+        }
       }
     }
   };
