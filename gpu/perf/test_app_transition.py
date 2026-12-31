@@ -92,7 +92,7 @@ class AppTransitionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("history rolled over", result.stdout)
 
-    def fake_device(self, focus, coordinates, *options, lose_focus=False, clock=False):
+    def fake_device(self, focus, coordinates, *options, lose_focus=False, clock=False, animated=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             tools = {
@@ -104,6 +104,11 @@ case "$1 $2" in
   "SurfaceFlinger --latency")
     test "$3" = "iDroid panel#42" || exit 41
     printf '8333333\\n1 100000000 90000000\\n'
+    if test "$ANIMATED" = 1; then
+        echo tick >> ticks
+        if test "$(wc -l < ticks)" -ge 2; then echo '1 130000000 120000000'; fi
+        if test "$(wc -l < ticks)" -ge 6; then echo '1 220000000 219000000'; fi
+    fi
     if test -f inputs; then printf '1 200000000 190000000\\n1 210000000 209000000\\n'; fi
     if test -f inputs && test "$(wc -l < inputs)" -eq 2; then
         printf '1 300000000 290000000\\n1 310000000 309000000\\n'
@@ -122,12 +127,20 @@ if test "$LOSE_FOCUS" = 1; then echo 'mCurrentFocus=com.android.launcher/.Home' 
                 command.write_text("#!/bin/sh\n" + body + "\n")
                 command.chmod(0o755)
             env = dict(os.environ, FOCUS=focus, LOSE_FOCUS=str(int(lose_focus)),
-                       PATH=directory + os.pathsep + os.environ["PATH"])
+                       ANIMATED=str(int(animated)), PATH=directory + os.pathsep + os.environ["PATH"])
             clock_option = ["--clock", str(root / "monotonic-ns")] if clock else []
             result = subprocess.run([str(SCRIPT), *coordinates, "--window-ms", "200", *clock_option, *options],
                                     cwd=root, capture_output=True, env=env, text=True, timeout=10)
             inputs = (root / "inputs").read_text().splitlines() if (root / "inputs").exists() else []
             return result, inputs
+
+    def test_one_tap_waits_for_pre_input_quiet_and_retains_late_present(self):
+        result, inputs = self.fake_device("mCurrentFocus=Window{abc u0 dev.idroid.panel/.MainActivity}",
+                                          ["222", "617"], "--open-only", "--quiet-retries", "3",
+                                          animated=True, clock=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(inputs, ["tap 222 617"])
+        self.assertIn("3 unique presented frames", result.stdout)
 
     def test_capture_sends_only_the_requested_inputs(self):
         result, inputs = self.fake_device("mCurrentFocus=Window{abc u0 dev.idroid.panel/.MainActivity}",

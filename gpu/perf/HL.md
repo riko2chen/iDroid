@@ -141,3 +141,22 @@ A future renderer needs direct evidence of resource generations and *backward*
 dependency footprints per affected tile. A pixel-conservative fallback must include
 the alpha plane and unknown writers. A lower number of queued frames alone cannot
 make a 15–17 ms GPU workload fit in an 8.33 ms period.
+
+### Replaying launch and unfold regressions
+
+The Settings trial takes a pair of stable layer snapshots before each input. It
+waits for at most six extra polls, sends one input and records every extra sample
+at the end. This can also be requested with `app-transition.py --quiet-retries 6`.
+It does not restart the timed action. Unknown timestamps, missing history or
+incomplete settling still fail the timing gate. Idle gaps after the last motion
+can be part of the observation, so do not report these as active animation FPS.
+
+The failing Settings transition went through temporary landscape with a zero
+safe-area inset and a hidden status bar. Restoring portrait and a positive inset
+was insufficient by itself. The visible controller still wanted the bar shown.
+A bounded appearance update after safe-area recovery fixed the captured case
+(988c6c61). A clean validation run including opening twice, switching panels
+in Preferences, scrolling and exiting passed twelve layout checks. The first
+fresh presentation still took 788 ms on a cold process and 379 ms on a warm
+process in that run. Keep this as an input latency counterexample. This
+does not resolve blank Home widgets or validate physical hinge transitions.

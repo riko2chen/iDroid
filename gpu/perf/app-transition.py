@@ -43,19 +43,24 @@ if [ "$action" = swipe ]; then
     point "$exit_x2" "$exit_y2"
 fi
 echo "@@ layer $layer"
-snapshot() {
-    echo "@@ $1"
-    dumpsys SurfaceFlinger --latency "$layer"
-}
 transition() {
     name=$1
     shift
     echo "@@ phase $name"
     focused
-    snapshot quiet
-    sleep 0.15
-    focused
-    snapshot baseline
+    # The lab may wait for a quiescent pair before issuing a single input.
+    # The analyzer still rejects activity in that pair after the retry limit.
+    previous=$(dumpsys SurfaceFlinger --latency "$layer")
+    remaining=${quiet_retries:-0}
+    while :; do
+        sleep 0.15
+        focused
+        current=$(dumpsys SurfaceFlinger --latency "$layer")
+        if [ "$previous" = "$current" ] || [ "$remaining" = 0 ]; then break; fi
+        previous=$current
+        remaining=$((remaining - 1))
+    done
+    printf '@@ quiet\n%s\n@@ baseline\n%s\n' "$previous" "$current"
     if [ -n "$clock" ]; then
         stamp=$("$clock") || die "the device clock helper failed"
         case "$stamp" in ''|0|*[!0-9]*) die "expected one CLOCK_MONOTONIC nanosecond integer";; esac
@@ -69,12 +74,22 @@ transition() {
         step=$((window - elapsed))
         if [ "$step" -gt 150 ]; then step=150; fi
         sleep "$(printf '0.%03d' "$step")"
-        snapshot sample
+        last=$(dumpsys SurfaceFlinger --latency "$layer")
+        printf '@@ sample\n%s\n' "$last"
         elapsed=$((elapsed + step))
     done
     wait "$pid" || die "$name input failed"
-    sleep 0.15
-    snapshot settled
+    # Retain *every* extra post-input sample, including stalls.
+    remaining=${quiet_retries:-0}
+    while :; do
+        sleep 0.15
+        next=$(dumpsys SurfaceFlinger --latency "$layer")
+        if [ "$next" = "$last" ] || [ "$remaining" = 0 ]; then break; fi
+        printf '@@ sample\n%s\n' "$next"
+        last=$next
+        remaining=$((remaining - 1))
+    done
+    printf '@@ settled\n%s\n' "$next"
     focused
     echo "@@ finished"
 }
@@ -225,6 +240,8 @@ def main():
     parser.add_argument("--layer", default="", help="exact SF layer name; defaults to the iDroid GPU layer")
     parser.add_argument("--window-ms", type=int, default=750,
                         help="sampling time per action, 200 to 3000 ms (default: 750)")
+    parser.add_argument("--quiet-retries", type=int, choices=range(7), default=0,
+                        help="wait for stable history before one input, retain all extra end samples")
     parser.add_argument("--clock", default="", metavar="DEVICE_PATH",
                         help="absolute path to an Android executable that prints CLOCK_MONOTONIC nanoseconds")
     exit_mode = parser.add_mutually_exclusive_group()
@@ -254,6 +271,7 @@ def main():
                              "150 ms in the window")
             action = "swipe"
             variables.update(zip(("exit_x1", "exit_y1", "exit_x2", "exit_y2", "exit_ms"), args.exit_swipe))
+        variables["quiet_retries"] = args.quiet_retries
         variables["action"] = action
         prefix = "".join(f"{key}={shlex.quote(str(value))}\n" for key, value in variables.items())
         result = subprocess.run(["adb", "shell", "-T", "sh", "-s"], input=prefix + CAPTURE,

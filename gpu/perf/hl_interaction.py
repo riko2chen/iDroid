@@ -34,7 +34,8 @@ def check(directory, row, name, kinds):
 
 def transition_trace(directory, key, tap):
     dev.foreground()
-    labels = dict(tap_x=0, tap_y=0, clock=dev.CLOCK, layer='', window=2600, action='skip' if tap else 'exit_only')
+    labels = dict(tap_x=0, tap_y=0, clock=dev.CLOCK, layer='', window=2600, quiet_retries=6,
+                  action='skip' if tap else 'exit_only')
     if tap:
         labels.update(tap_x=tap[0], tap_y=tap[1])
     variables = ''.join(f'{k}={shlex.quote(str(v))}\n' for k,v in labels.items())
