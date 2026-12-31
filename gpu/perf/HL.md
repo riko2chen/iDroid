@@ -174,3 +174,80 @@ indirect buffer dependencies and aliasing, never authority to move a draw.
 The lab now sets `IDROID_REQUIRE_HISTORY=1` to reject a gap in successive
 SurfaceFlinger snapshots. A pair must share a valid present and ready timestamp.
 This cannot certify continuity retrospectively for earlier captures.
+
+## Offline iteration on a Mac
+
+Keep the phone out of the algorithm edit loop. Pack measured episodes from a
+previous `hl_trial.py` run. The following names refer to the local recordings.
+Supply trial names from your own ledger on a fresh checkout.
+
+```sh
+python3 gpu/perf/hl_offline.py build/offline-a --train b2 q4 \
+    --hypothesis 'Predict unfinished work by the number and kind of pending passes'
+# After freezing the implementation, evaluate another recording once.
+python3 gpu/perf/hl_offline.py build/offline-b --train b2 q4 --holdout ca1 \
+    --hypothesis 'Check the same predictor on the CA demand run'
+# Iterate on the already packed training input, without Python, APK or ADB.
+c++ -std=c++20 -O3 gpu/perf/hl_replay.cpp -o build/hl-replay
+build/hl-replay build/offline-a/train.gpu 1000
+# Independent Vulkan correctness fixture with a randomized layer stack.
+gpu/perf/ca_lab/run-mac.sh 345
+```
+
+The runner keeps the hypothesis, source snapshots, hashes, trace identity,
+timings and CSV results. Never use the held-out output to tune the same
+round. The measured b2, q4 and ca1 trials had different policies and used
+the same gesture script. This tests another recording, not generalization
+to unknown workloads. Reserve fresh randomized device runs for that.
+
+### What can be learned from each environment
+
+* Edit a native class in `hl_policy.h` and add it to `hl_replay.cpp`. Each
+  case starts with empty state. Input at schedule time consists of the
+  timestamp and counts of clear and reload stages. Only earlier retirement
+  events reveal actual start and duration. Predict GPU queue wait and work
+  per XR10 command buffer. The fixed 8.33 ms horizon is a diagnostic for
+  one buffer, not the CA deadline or the cost of an entire frame. Compare
+  absolute errors, missed overruns and false alarms. Inspect long tails.
+* A second calculation replays the observed execution order with measured
+  gaps and submission times fixed. Subtracting entire clear or reload stages
+  is a deliberately impossible cost bound. Only complete buffers inside the
+  swap window contribute reductions to the busy-time total. Queue estimates
+  include earlier work. This tests sensitivity under a fixed producer. It
+  cannot predict new issue order, CPU responses, thermal changes, power or
+  display FPS. Trace compilation rejects sampled, ambiguous or invalid data.
+* The headless Vulkan fixture uses the Android SDK emulator's llvmpipe and
+  NDK glslc. Set ANDROID_HOME and ANDROID_NDK_HOME to override the defaults.
+  The workload has up to 32 ordered, premultiplied solid rectangles. It
+  exercises translation, reordering, clipping, transparency, removal, edges
+  and cache invalidation. It uses signed color deltas from code 384, a
+  separate alpha value and integer round-to-nearest after each operation.
+  The two outputs use 32-bit words for inspection. They do not reproduce
+  Metal half rounding, attachment layout or real CA shaders. An independent
+  CPU renderer paints all layers for every pixel. Reject even one differing
+  channel. Counts of 8×8 tiles measure dispatched work only.
+* A real CA backend must obtain a complete supported scene before selecting
+  this kind of algorithm. The synthetic scene has no unknown resources.
+  Missing state or unsupported content must select the original renderer
+  and invalidate previous tiles. A binding sample cannot opt a real frame in.
+  Neither host tool enables an experimental renderer or changes the device.
+
+### Decision after the first offline round
+
+The extrapolated queue tail drifted when predicted work completed before real
+work. Counting the outstanding commands by stage composition and anchoring
+the timeline to actual completions reduced two-grid median absolute queue
+error on ca1 from 8.064 to 2.180 ms. P95 was still 9.299 ms. Keep the
+predictor offline. In b2, deleting all reload cost still left 9.528 ms of
+GPU work per inner swap. Investigate the first composition too.
+
+There are two different integration points. The translator sees Metal
+encoders before Vulkan submission. A specialized path there must preserve
+both planes, all resource dependencies, fences and presentation semantics.
+At `kernel/iokit.cpp` SwapEnd, the panel already has IOSurface IDs, not
+the complete animated composition graph. The framebuffer Composer handles
+detached YCbCr layers. Replacing that stage cannot recover earlier CA work.
+A replacement compositor first needs a read-only reference stream from
+before rasterization, including per-layer time, transforms, clipping, masks,
+filters, texture generations and cross-process ordering. Preserve CA and
+compare shadow output before considering any switch.

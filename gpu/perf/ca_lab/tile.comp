@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#version 450
+// Fixture contract: ordered, premultiplied constant source-over rectangles.
+// Requantize after each layer. The two logical planes have separate words.
+layout(local_size_x = 8, local_size_y = 8) in;
+struct Layer { ivec4 box; ivec4 src; };
+layout(std430, binding = 0) buffer Data {
+    Layer layers[32];
+    uvec4 tiles[4096];
+    uint rgb[262144];
+    uint alpha[262144];
+} scene;
+
+void main() {
+    uvec4 tile = scene.tiles[gl_WorkGroupID.x];
+    ivec2 p = ivec2(tile.xy + gl_LocalInvocationID.xy);
+    if (any(greaterThanEqual(p, ivec2(509, 457)))) return;
+    ivec4 d = ivec4(0);
+    uint mask = tile.z;
+    while (mask != 0u) {
+        int i = findLSB(mask);
+        mask &= mask - 1u;
+        Layer l = scene.layers[i];
+        if (any(lessThan(p, l.box.xy)) || any(greaterThanEqual(p, l.box.zw))) continue;
+        // RGB is signed relative to code 384. Alpha is integral in [0,255].
+        ivec4 v = d * (255 - l.src.a);
+        d = clamp(l.src + sign(v) * ((abs(v) + 127) / 255),
+                  ivec4(-384, -384, -384, 0), ivec4(638, 638, 638, 255));
+    }
+    int at = p.y * 509 + p.x;
+    uvec3 c = uvec3(d.rgb + 384);
+    scene.rgb[at] = (c.r << 20) | (c.g << 10) | c.b;
+    scene.alpha[at] = uint(d.a);
+}

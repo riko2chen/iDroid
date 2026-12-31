@@ -1,0 +1,18 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -euo pipefail
+cd "$(dirname "$0")/../../.."
+sdk=${ANDROID_HOME:-"$HOME/Library/Android/sdk"}
+ndk=${ANDROID_NDK_HOME:-"$sdk/ndk/29.0.14206865"}
+vk="$sdk/emulator/lib64/vulkan"
+out=build/hl-vulkan-lab
+mkdir -p "$out"
+ln -sfn "$vk/libvulkan.dylib" "$out/libvulkan.1.dylib"
+src=gpu/perf/ca_lab
+"$ndk/shader-tools/darwin-x86_64/glslc" "$src/tile.comp" -o "$out/tile.spv"
+clang++ -std=c++20 -O3 -Wall -Wextra -Werror -Wno-missing-field-initializers \
+    -idirafter "$ndk/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include" \
+    "$src/compare.cpp" "$vk/libvulkan.dylib" -Wl,-rpath,@executable_path -o "$out/compare"
+export VK_DRIVER_FILES="$vk/lvp_icd.json"
+export DYLD_LIBRARY_PATH="$PWD/$out:$vk"
+"$out/compare" "$out/tile.spv" "${1:-345}"

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Host-only, offscreen Vulkan experiment. Never acquires an Android surface.
+#include "scene.h"
+#include <vulkan/vulkan.h>
+
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+
+namespace {
+using namespace lab;
+void check(bool ok) {
+  if (!ok) throw std::runtime_error("invalid fixture or unavailable Vulkan feature");
+}
+void vk(VkResult r) {
+  if (r != VK_SUCCESS) throw std::runtime_error("Vulkan error " + std::to_string(r));
+}
+
+// Independent scalar oracle. Paint bottom-up in stored code space and compare
+// all pixels, including those outside the predicted damage.
+void verify(const Scene& s, const Stack& stack, int frame) {
+  std::vector<Pixel> image(width*height, Pixel{384,384,384,0});
+  for (const Layer& l : stack) {
+    for (int y = std::max(0, l.y); y < std::min(height, l.bottom); ++y) {
+      for (int x = std::max(0, l.x); x < std::min(width, l.right); ++x) {
+        auto& d = image[y*width+x];
+        for (int k = 0; k < 4; ++k) {
+          const int offset = k == 3 ? 0 : 384;
+          int value = 255*l.src[k] + d[k]*(255-l.src[3]) + offset*l.src[3];
+          d[k] = std::clamp((value+127)/255, 0, k == 3 ? 255 : 1022);
+        }
+      }
+    }
+  }
+  for (size_t i = 0; i < image.size(); ++i) {
+    auto& p = image[i];
+    if (s.rgb[i] != unsigned(p[0]*1048576+p[1]*1024+p[2]) || s.alpha[i] != unsigned(p[3]))
+      throw std::runtime_error("mismatch at frame " + std::to_string(frame) +
+                               " pixel " + std::to_string(i));
+  }
+}
+
+template<class Run>
+void compare(Scene& s, Run run, unsigned seed) {
+  std::mt19937 rng(seed);
+  auto make = [&]() -> Layer {
+    int x = int(rng()%590)-100, y = int(rng()%550)-100;
+    int alpha = int(rng()%256);
+    auto channel = [&] { return (int(rng()%1023)-384)*alpha/255; };
+    return {x, y, x+int(rng()%220), y+int(rng()%210), {channel(), channel(), channel(), alpha}};
+  };
+  Stack stack, old;
+  for (int i = 0; i < 32; ++i) stack.push_back(make());
+  stack[0] = {0,0,width,height,{50,120,180,192}};
+  stack[31] = {200,101,width,height,{0,-50,100,112}};
+  check(plan(s, old, stack, false, false) < 0);
+  check(plan(s, old, Stack(33), true, true) < 0);
+  int tiles = 0;
+  constexpr int frames = 96;
+  for (int i = 0; i < frames; ++i) {
+    auto index = [&] { return 1+rng()%(stack.size()-1); };
+    switch (i%8) {
+      case 1: stack[index()] = make(); break;
+      case 2: std::swap(stack[index()], stack[index()]); break;
+      case 3: stack.erase(stack.begin()+index()); break;
+      case 4: stack.push_back(make()); break;
+      case 5: stack[index()].src = make().src; break;
+      case 6: for (auto& l : stack) { l.x -= 5; l.right -= 5; } break;
+      default: break;
+    }
+    int n = plan(s, old, stack, i%16 != 0, true);
+    check(n >= 0);
+    if (i%16 == 0) check(n == cols*rows);
+    if (i%8 == 7) check(n == 0);
+    if (n) run(n);
+    verify(s, stack, i);
+    old = stack;
+    tiles += n;
+  }
+  std::cout << "seed=" << seed << " frames=" << frames << " verified_pixels=" << frames*width*height
+            << " dispatched_tiles=" << tiles << " full_tiles=" << frames*cols*rows << '\n';
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  check(argc == 3);
+  std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
+  auto bytes = file.tellg();
+  check(bytes > 0 && bytes%4 == 0);
+  std::vector<uint32_t> code(bytes/4);
+  check(bool(file.seekg(0).read(reinterpret_cast<char*>(code.data()), bytes)));
+
+  VkInstance instance;
+  VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  vk(vkCreateInstance(&ci, nullptr, &instance));
+  uint32_t count = 0;
+  vk(vkEnumeratePhysicalDevices(instance, &count, nullptr));
+  check(count > 0);
+  std::vector<VkPhysicalDevice> devices(count);
+  vk(vkEnumeratePhysicalDevices(instance, &count, devices.data()));
+  auto physical = devices[0];
+  VkPhysicalDeviceProperties properties;
+  vkGetPhysicalDeviceProperties(physical, &properties);
+  std::cout << properties.deviceName << '\n';
+  vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+  std::vector<VkQueueFamilyProperties> families(count);
+  vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
+  uint32_t family = 0;
+  while (family < count && !(families[family].queueFlags & VK_QUEUE_COMPUTE_BIT)) ++family;
+  check(family < count);
+  float priority = 1;
+  VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, family, 1, &priority};
+  VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, nullptr, 0, 1, &qi};
+  VkDevice device;
+  vk(vkCreateDevice(physical, &di, nullptr, &device));
+  VkQueue queue;
+  vkGetDeviceQueue(device, family, 0, &queue);
+
+  VkBuffer buffer;
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, sizeof(Scene),
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE};
+  vk(vkCreateBuffer(device, &bi, nullptr, &buffer));
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(device, buffer, &req);
+  VkPhysicalDeviceMemoryProperties mem;
+  vkGetPhysicalDeviceMemoryProperties(physical, &mem);
+  constexpr auto flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  unsigned type = 0;
+  while (type < mem.memoryTypeCount && (!(req.memoryTypeBits & (1u<<type)) ||
+         (mem.memoryTypes[type].propertyFlags & flags) != flags)) ++type;
+  check(type < mem.memoryTypeCount);
+  VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, type};
+  VkDeviceMemory memory;
+  vk(vkAllocateMemory(device, &ma, nullptr, &memory));
+  vk(vkBindBufferMemory(device, buffer, memory, 0));
+  void* mapped;
+  vk(vkMapMemory(device, memory, 0, sizeof(Scene), 0, &mapped));
+  Scene& scene = *new (mapped) Scene{};
+
+  VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+  VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &binding};
+  VkDescriptorSetLayout setLayout;
+  vk(vkCreateDescriptorSetLayout(device, &li, nullptr, &setLayout));
+  VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, nullptr, 0, 1, &setLayout};
+  VkPipelineLayout layout;
+  vk(vkCreatePipelineLayout(device, &pli, nullptr, &layout));
+  VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, code.size()*4, code.data()};
+  VkShaderModule module;
+  vk(vkCreateShaderModule(device, &mi, nullptr, &module));
+  VkComputePipelineCreateInfo pi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+  pi.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+              VK_SHADER_STAGE_COMPUTE_BIT, module, "main", nullptr};
+  pi.layout = layout;
+  VkPipeline pipeline;
+  vk(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pi, nullptr, &pipeline));
+  VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+  VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 1, &size};
+  VkDescriptorPool pool;
+  vk(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool));
+  VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pool, 1, &setLayout};
+  VkDescriptorSet set;
+  vk(vkAllocateDescriptorSets(device, &ai, &set));
+  VkDescriptorBufferInfo db{buffer, 0, sizeof(Scene)};
+  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
+                             VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &db, nullptr};
+  vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+  VkCommandPool commands;
+  VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, nullptr,
+                             VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
+  vk(vkCreateCommandPool(device, &cp, nullptr, &commands));
+  VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, commands,
+                                     VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+  VkCommandBuffer cb;
+  vk(vkAllocateCommandBuffers(device, &alloc, &cb));
+  compare(scene, [&](unsigned n) {
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    vk(vkBeginCommandBuffer(cb, &begin));
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+    vkCmdDispatch(cb, n, 1, 1);
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
+                            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                         0, 1, &barrier, 0, nullptr, 0, nullptr);
+    vk(vkEndCommandBuffer(cb));
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cb;
+    vk(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
+    vk(vkQueueWaitIdle(queue));
+  }, std::stoul(argv[2]));
+  vkDestroyCommandPool(device, commands, nullptr);
+  vkDestroyDescriptorPool(device, pool, nullptr);
+  vkDestroyPipeline(device, pipeline, nullptr);
+  vkDestroyShaderModule(device, module, nullptr);
+  vkDestroyPipelineLayout(device, layout, nullptr);
+  vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+  vkUnmapMemory(device, memory);
+  vkDestroyBuffer(device, buffer, nullptr);
+  vkFreeMemory(device, memory, nullptr);
+  vkDestroyDevice(device, nullptr);
+  vkDestroyInstance(instance, nullptr);
+} catch (const std::exception& e) {
+  std::cerr << e.what() << '\n';
+  return 1;
+}
