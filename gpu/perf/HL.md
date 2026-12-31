@@ -588,3 +588,34 @@ matched both planes on 864 admitted frames each and rejected the other
 updates. Keep the existing shader. A common binary affected the measured
 update distribution despite preserving the original sparse mapping.
 The cause of this small difference is uncertain.
+
+### Separate full-grid Vulkan pipeline · 2026-12-31 UTC
+
+To isolate compiler and control-flow changes in sparse updates, a temporary
+reader chose a second precompiled compute pipeline only when the tile count
+was exactly 64 × 58. Groups of eight exchanged workgroup row and local row
+indices. Both builds used the same executable and identical reference SPIR-V
+for every other dispatch. Creation of the extra pipeline was outside the
+timed region. The Mac reader passed the pixel oracle but its full median
+rose from 219 to 331 µs on 345 and 11629. The experiment continued on
+hardware to check for a different memory access tradeoff.
+
+Four fresh iOS guest recordings (655357, 997391, 568027 and 110123) gave
+33,496,272 distinct frame-pixel comparisons per arm before repetitions,
+with 48 expected rejections. Six alternating USB rounds on Adreno 750
+at starting thermal status 0 passed every comparison. The full median
+improved in 16 of 24 paired runs, the update median in only nine.
+
+| Per arm | Reference p50 / p95 µs | Separate pipeline p50 / p95 µs |
+| --- | ---: | ---: |
+| Full GPU, 360 samples | 154.69 / 201.09 | 152.16 / 207.92 |
+| Active update GPU, 288 samples | 39.56 / 44.98 | 40.37 / 46.27 |
+| Full host including wait | 990.91 / 1302.52 | 1016.77 / 1351.56 |
+| Active update host including wait | 872.34 / 1168.02 | 899.38 / 1193.81 |
+
+Reject this variant. Sparse timing varied even with an identical shader.
+The small changes do not establish a causal effect on sparse execution.
+The full tail and synchronous host time failed to improve. Retain the
+reference algorithm and the portable reader. Focus future capture on
+real ordered draw inputs, transformed texture footprints and producer
+timing before any replacement writes to the display.
