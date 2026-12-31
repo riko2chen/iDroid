@@ -13,6 +13,15 @@ PR status is a snapshot from GitHub at the time of synchronization.
 A follow-up merge took [53622715](https://github.com/tiann/iDroid/commit/5362271542240f0a75f7965ad715a15ee8ffe284)
 ([#6154](https://github.com/tiann/iDroid/pull/6154)), a translation-only change. The dependency heads below were unchanged.
 
+The [next merge](https://github.com/riko2chen/iDroid/commit/5cd8a72a608be7479339d84bbad7d15c9647198f)
+advanced to [main at 6e2bb756](https://github.com/tiann/iDroid/commit/6e2bb756ace58939c8aa035713f8b2bc8fa6af85).
+It includes [#6170](https://github.com/tiann/iDroid/pull/6170)
+([9c380aa6](https://github.com/tiann/iDroid/commit/9c380aa656a07b1e0d5a5ee5b05faa0b1df419e0)).
+On vivo, the earlier build at `2b31f0e9` repeatedly restarted during the first
+`launchd` task with `posix_spawn(/sbin/fsck)` returning EACCES. The upstream
+fix handles a refused console open in the child's file actions while preserving
+errors for other files. Keep this fix in the base when reproducing Duo results.
+
 ### Open dependencies
 
 | Source and target | Recorded head | Contribution and integration |
