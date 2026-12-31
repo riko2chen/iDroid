@@ -245,6 +245,7 @@ static struct FakeClass cls_side_meta, cls_side;
 static struct FakeClass cls_element_meta, cls_element;
 
 static void reset_env(const char *camera_hole, bool register_dynamic_base) {
+  unsetenv("IDROID_DUAL_PANEL");
   if (camera_hole) setenv("IDROID_CAMERA_HOLE", camera_hole, 1);
   else unsetenv("IDROID_CAMERA_HOLE");
 
@@ -485,6 +486,18 @@ int main(void) {
   g_orig_provider_result = &cls_split1170;
   assert(call_provider(&s390) == &cls_split_wide);
 
+  // 8. Dual panel capability does not imply a phone-sized island on both
+  // displays. Keep a native provider when folding back to the cover.
+  reset_env(NULL, true);
+  setenv("IDROID_DUAL_PANEL", "1", 1);
+  g_has_island = true;
+  g_orig_provider_result = &cls_split1170;
+  assert(call_provider(&s390) == &cls_split1170);
+  g_orig_provider_result = NULL;
+  assert(call_provider(&s360) == &cls_split_wide);
+  assert(!besideIsland);
+  g_orig_provider_result = &cls_native_island;
+  assert(call_provider(&s393) == &cls_native_island);
   puts("StatusBarTest OK");
   return 0;
 }

@@ -69,7 +69,10 @@ static Class provider(id self, SEL cmd, id screen, id info) {
   // An iPhone's own notch is not level with the hole.
   if (line > 0 && !island) return ourProvider(screen);
   Class orig = originalProvider(self, cmd, screen, info);
-  if (island && islandBar && !isDynamicSplit(orig)) {
+  // The Duo reports island support even on its unfolded panel. A single
+  // phone's exclusion area shifts both items left on that display. Keep
+  // the panel's own provider, or size the fallback to the active screen.
+  if (island && islandBar && !getenv("IDROID_DUAL_PANEL") && !isDynamicSplit(orig)) {
     besideIsland = true;
     return ourProvider(screen), islandBar;
   }
