@@ -43,6 +43,68 @@ class Evaluation(unittest.TestCase):
         lines[1] += ' uvdraw=1'
         self.assertNotIn('busy_ms', metrics.gpu(lines, '5x5'))
 
+    def test_binding_budget_uses_whole_intervals_and_rejects_partial_sums(self):
+        def swap(i):
+            return f'frame: op=swap id=1 swap_ns={i*10000000} id=2 swap={i} a state=drawn ok'
+        row = ('m2v-passes start=11000000 ns=6000000 truncated=false '
+               'recording=1 commit=2 scheduled=3 retiring=18000000 '
+               'R4x4/0#2,BGRA10XR,Private,Clear+Store>1+0@0=200000 '
+               'R5x5/0#3,RGB10A82PXR10,Private,Load+Store>0+0@0=2000000 '
+               'R5x5/0#3,RGB10A82PXR10,Private,Load+Store>0+0@0=3000000 '
+               'dep=9:1:0:0,r7.1 dep=7:8:0:0,r9.2 dep=7:8:0:0')
+        def costs(line):
+            return metrics.gpu([swap(1), line, swap(2), swap(3)], '5x5')
+        self.assertTrue(costs(row)['probe'])
+        self.assertEqual(costs(row)['reload_bindings'],
+                         {'prefix chain': dict(count=1, ms_per_swap=1),
+                          'unresolved': dict(count=1, ms_per_swap=1.5)})
+        self.assertNotIn('reload_bindings', costs(row.replace('=3000000 ', '=? ')))
+
+    def test_hitch_overlap_excludes_partial_traces_and_merges_intervals(self):
+        with TemporaryDirectory() as root:
+            sf = Path(root) / 'present.log'
+            sf.write_text('input_start 1\nsf: ns=20000000\nsf: ns=80000000\ninput_end 90000000\n')
+            lines = [
+                'frame: op=swap id=1 swap_ns=10000000 id=2 swap=3 a state=drawn ok',
+                'delivery: seq=7 swap=3 sent=14000000',
+                'glass: seq=7 swap=3 ns=20000000 lead=1 ready_age=0',
+                'frame: op=swap id=1 swap_ns=70000000 id=2 swap=4 a state=drawn ok',
+                'delivery: seq=8 swap=4 sent=74000000',
+                'glass: seq=8 swap=4 ns=80000000 lead=1 ready_age=0',
+            ]
+            for start in (5, 15, 65):
+                lines.append(f'm2v-passes start={start*1000000} ns=15000000 truncated=false '
+                             'recording=1 commit=2 scheduled=3 retiring=85000000 '
+                             'R1688x1902/0#1,RGB10A82PXR10,Private,Clear+Store>1+0@0=9')
+            data = Path(root) / 'gpu-host'
+            data.write_text('\n'.join(lines))
+            marker = Path(root) / 'pass-coverage'
+            self.assertEqual(metrics.analyze(sf, data, None, True)['gpu'], {'probe': True})
+            marker.write_text('other')
+            self.assertEqual(metrics.analyze(sf, data, None, True)['gpu'], {'probe': True})
+            marker.write_text('dependencies')
+            v = metrics.analyze(sf, data, None, True)
+            self.assertEqual(v['gaps_50ms'], {'enqueued': 1})
+            self.assertTrue(v['gpu']['probe'])
+            overlap = v['gpu']['long_enqueue_overlap']
+            # [10,30] and [65,70] cover 25 of the 60 ms between swaps.
+            self.assertEqual(overlap['uncovered_ms']['p50'], 35)
+            self.assertEqual(overlap['covered_pct']['p50'], 41.667)
+            for extra in ('m2v-passes start=? truncated=true',
+                          lines[-1].replace('ns=15000000', 'ns=0'),
+                          lines[-1].replace('retiring=85000000', 'retiring=70000000')):
+                data.write_text('\n'.join(lines + [extra]))
+                self.assertNotIn('long_enqueue_overlap', metrics.analyze(sf, data, None, True)['gpu'])
+
+    def test_ambiguous_present_does_not_enter_overlap(self):
+        glass = {(1, 1): (10, 0, 0), (2, 2): (80, 0, 0), (3, 3): (80, 0, 0)}
+        enqueues = []
+        groups = [(120, {(1, 1): 5, (2, 2): 76, (3, 3): 77})]
+        result = metrics.long_gaps({10, 80}, glass, groups, {1: 1, 2: 70, 3: 72},
+                                   limit=50, enqueues=enqueues)
+        self.assertEqual(result, {'unmatched': 1})
+        self.assertFalse(enqueues)
+
     def test_area_bounds(self):
         entry = ' xr10area=1:baseline:0,0,64x64:0,0,64x64:0,0,32x32'
         m = metrics.area_totals([entry])

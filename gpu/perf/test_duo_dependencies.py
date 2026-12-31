@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
-from duo_dependencies import classify
+from duo_dependencies import classify, reload_costs, reloads
 from hl_footprint import observe, split_points
 
 ROW = ('m2v-passes start=3 ns=8 truncated=false '
@@ -49,7 +49,6 @@ class Dependencies(unittest.TestCase):
         self.assertIsNone(classify(ROW.replace('false', 'true'), '10x20'))
 
     def test_multiple_reloads(self):
-        from duo_dependencies import reloads
         head, tail = ROW.split(' dep=', 1)
         extra = head[head.rindex(' R10x20'):]
         row = head + extra * 2 + ' dep=' + tail + ' dep=51:1:0:0 dep=88:1:0:0'
@@ -58,3 +57,25 @@ class Dependencies(unittest.TestCase):
                          ['chain', 'unresolved', 'different or unknown target'])
         self.assertEqual(list(reloads(row.replace('false', 'true'), '10x20')), [])
         self.assertEqual(list(reloads(head, '10x20')), [('incomplete', None)])
+
+    def test_prefix_bindings_preserve_unknown_producer(self):
+        # A prefix may bind the reload target even without the previous
+        # XR10 pass in this buffer. Never promote that to a known producer.
+        prefix = ROW[:ROW.index(' R10x20')] + ROW[ROW.index(' R4x4'):]
+        prefix = prefix.replace(' dep=51:2:0:0', '')
+        self.assertEqual(list(reloads(prefix, '10x20')), [('unknown producer', None)])
+        self.assertEqual(list(reload_costs(prefix, '10x20')), [('prefix chain', 1500000)])
+        for old, new, kind in [('r51', 'r30', 'feeds second'), ('53', '52', 'chain-shared-id'),
+                               (':0,r51', ':1,r51', 'incomplete'), ('dep=52', 'dep=51', 'reused target')]:
+            with self.subTest(old=old):
+                self.assertEqual(list(reload_costs(prefix.replace(old, new), '10x20')),
+                                 [('prefix ' + kind, 1500000)])
+
+    def test_charge_only_reload_once(self):
+        head, tail = ROW.split(' dep=', 1)
+        extra = head[head.rindex(' R10x20'):]
+        row = head + extra + ' dep=' + tail + ' dep=51:1:0:0'
+        self.assertEqual(list(reload_costs(row, '10x20')),
+                         [('chain', 1500000), ('unresolved', 1500000)])
+        self.assertEqual(list(reload_costs(ROW.replace('1500000', '?'), '10x20')), [('chain', None)])
+        self.assertEqual(list(reload_costs(ROW.replace('false', 'true'), '10x20')), [])

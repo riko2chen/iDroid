@@ -479,3 +479,52 @@ This is a hypothesis about partial visibility. No policy change ships in the
 app. Repeat with the same page selected on both panels, check editing, cold
 launch, both animation directions, input latency and physical folds before
 considering a change. Keep the visual veto even when timing improves.
+
+### Inner hitches and XR10 dependencies · 2026-12-31 UTC
+
+Use the fixed plan with seed 345, USB, 12 alternating 850 ms swipes,
+starting on both inner grids or cover Home. Include reversals and the
+transition into Today in the input window. Cover selection uses the
+Android device state override. These runs do not exercise a physical hinge.
+`075ad957` with the normal profile at thermal status 0 gave the following
+whole-window SurfaceFlinger results. These are observations of that build,
+without timing instrumentation.
+
+| Start | FPS | p95 / p99 interval, ms | 1% low FPS |
+| --- | ---: | ---: | ---: |
+| Inner grids | 55.99 | 41.68 / 75.02 | 9.47 |
+| Inner grids | 54.54 | 50.01 / 75.02 | 10.47 |
+| Cover Home | 94.57 | 16.66 / 24.99 | 27.54 |
+
+A separate `--profile dependencies` run at status 1 traced all command
+buffers and texture bindings. It perturbs the workload and is excluded
+from policy training and comparisons. See the [per-stage budget](CA_TAKEOVER.md#choosing-the-first-intervention--2026-12-31-utc).
+The legacy capture tool wrote `other` for this mode. The diagnostic
+replay used a separate coverage marker based on the trial plan and the
+known `1:deps` profile, preserving the original evidence.
+
+* Inner, 534 presentation intervals. All 65 intervals of at least 50 ms
+  had matched consecutive swap and delivery pairs. In 61 the enqueue
+  gap already reached 50 ms. Two first crossed it at send and two at
+  presentation. Median coverage by the union of recorded GPU spans in
+  those 61 enqueue intervals was 20.879%. Median time outside the spans
+  was 58.81 ms. Cover had only two such hitches, both at enqueue.
+* `gaps_50ms` identifies the first observed long interval. It cannot
+  attribute a stall to CA, SpringBoard or a waiting fence. Gaps can
+  include input command restarts. Inspect per-gesture input and producer
+  timing next. Only consider `gpu.long_enqueue_overlap` with known
+  coverage, valid timestamps and unambiguous consecutive frames.
+* The median wait to start a canvas buffer was 17.716 ms on inner and
+  0.685 ms on cover. Dense GPU backlog can coexist with long gaps between
+  submissions. Do not add either median to the per-swap busy average.
+
+A temporary experiment extended the right-page visibility candidate by
+prefetching the remaining cells in adjacent, attached, partially visible
+Home grids. The local source had SHA-256
+`bdb78a5f6a5c2f2888f1cdeeff3177be6120f183d4558ccae5105f322939d7d1`.
+At status 2 it reached 35.70 FPS in one trial. The second ended on an
+unexpected overlay over Settings and failed layout validation. Stop and
+discard. The cause of that navigation is unresolved. Reinstalling the
+original APK with the same warm-up gave 28.93 and 38.17 FPS at status 2.
+Differences in thermal state, restart history and layout rule out a gain
+claim. Restored the normal profile and checked both Home grids.

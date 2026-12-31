@@ -7,6 +7,7 @@ import statistics
 from pathlib import Path
 
 import duo_cadence
+import duo_dependencies
 import duo_glass
 import duo_passes
 import hl_footprint
@@ -77,7 +78,7 @@ def union(intervals, lo, hi):
     return elapsed
 
 
-def gpu(lines, canvas, lo=0, hi=2**63):
+def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
     swaps = sorted({int(m[1]) for line in lines if (m := duo_glass.SWAP.search(line))
                     and lo <= int(m[1]) < hi})
     if len(swaps) < 2:
@@ -87,24 +88,31 @@ def gpu(lines, canvas, lo=0, hi=2**63):
     n = len(swaps) - 1
     busy, xr = [], []
     stages, duration = Counter(), Counter()
+    reload_counts, reload_ns = Counter(), Counter()
     samples = []
     missing = invalid = 0
     for line in lines:
         if 'm2v-passes ' not in line:
             continue
         m = duo_passes.SCHEDULE.search(line)
-        if not m:
+        header = duo_passes.HEADER.search(line)
+        if not m or not header or header[1] == '?':
             missing += 1
             continue
         start, record, commit, sched, retired = map(int, m.groups())
-        if not 0 < record <= commit <= sched <= start <= retired:
+        ns = int(header[1])
+        if not 0 < record <= commit <= sched <= start < start + ns <= retired:
             invalid += 1
             continue
-        ns = int(duo_passes.HEADER.search(line)[1])
         busy.append((start, start + ns))
         if not first <= start < last:
             continue
         samples.append(line)
+        if ' dep=' in line:
+            for kind, elapsed in duo_dependencies.reload_costs(line, canvas):
+                if elapsed is not None:
+                    reload_counts[kind] += 1
+                    reload_ns[kind] += elapsed
         for size, desc, _, elapsed in duo_passes.PASS.findall(line):
             if size == 'R' + canvas and ',RGB10A82PXR10,' in desc.partition('/')[2].partition('/')[0]:
                 action = desc.split(',', 3)[3].partition('>')[0]
@@ -115,11 +123,20 @@ def gpu(lines, canvas, lo=0, hi=2**63):
     times, _ = duo_passes.analyze(samples, canvas)
     result = dict(swaps=n, valid_buffers=len(busy), missing=missing, invalid=invalid,
                   xr10=dict(stages), tight=sum('duo queue:' in line for line in lines))
+    if any(' dep=' in line for line in samples):
+        result['probe'] = True
     if any(' uvdraw=' in line or ' batch=' in line or ' firstdraw=' in line for line in lines):
         # Sampled data is sufficient for topology, never for per-frame cost.
         result['probe'] = True
         return result
     if busy and xr:
+        if long_enqueues and not missing and not invalid:
+            result['long_enqueue_overlap'] = gpu_overlap(busy, long_enqueues)
+        if (reload_counts and reload_counts.total() == stages['Load+Store'] and
+                not missing and not invalid):
+            result['reload_bindings'] = {
+                k: dict(count=count, ms_per_swap=round(reload_ns[k] / n / 1e6, 3))
+                for k, count in reload_counts.items()}
         result.update(busy_ms=round(union(busy, first, last) / n / 1e6, 3),
                       xr10_per_swap=round(len(xr) / n, 3),
                       stage_ms_per_swap={k: round(t / n / 1e6, 3) for k, t in duration.items()},
@@ -155,9 +172,20 @@ def cadence(lines, display, swaps, delivered):
                 late_before_delivery=late, joined=len(lead))
 
 
-def long_gaps(sf, glass, groups, swaps):
+def gpu_overlap(busy, gaps):
+    """Coverage by recorded GPU work. Uncovered time has no CPU attribution."""
+    coverage, uncovered = [], []
+    for start, end in gaps:
+        if end <= start:
+            raise ValueError('nonpositive enqueue interval')
+        work = union(busy, start, end)
+        coverage.append(100 * work / (end - start))
+        uncovered.append((end - start - work) / 1e6)
+    return dict(covered_pct=quantiles(coverage), uncovered_ms=quantiles(uncovered))
+
+
+def long_gaps(sf, glass, groups, swaps, *, limit=12_000_000, enqueues=None):
     """First stage with a long *interval* in a matched pair, not a cause label."""
-    limit = 12_000_000
     sent = {key: t for _, group in groups for key, t in group.items()}
     inverse = {}
     for key, (shown, _, _) in glass.items():
@@ -179,6 +207,8 @@ def long_gaps(sf, glass, groups, swaps):
             counts['nonconsecutive'] += 1
         elif d-a >= limit:
             counts['enqueued'] += 1
+            if enqueues is not None:
+                enqueues.append((a, d))
         elif e-b >= limit:
             counts['sent'] += 1
         else:
@@ -220,14 +250,24 @@ def analyze(sf, data, kernel, inner):
         tier = min((60, 80, 120), key=lambda hz: abs(value - 1000 / hz))
         req[str(tier) if abs(value - 1000 / tier) < .4 else 'other'] += 1
     # A multiple of 8.33ms can also be one or more missed beats.
+    long_enqueues = []
+    timing['gaps_50ms'] = long_gaps(sfset, glass, groups, swaps, limit=50_000_000,
+                                    enqueues=long_enqueues)
     timing.update(request_intervals=dict(req), submit_ms=quantiles(v['submit']), areas=area_totals(lines),
-                  gpu=gpu(lines, '1688x1902' if inner else '780x1828', lo, hi))
+                  gpu=gpu(lines, '1688x1902' if inner else '780x1828', lo, hi,
+                          long_enqueues=long_enqueues))
     footprint = hl_footprint.observe(lines, '1688x1902' if inner else '780x1828')
     if footprint:
         timing['footprint'] = footprint
     coverage = Path(sf).with_name('pass-coverage')
-    if coverage.exists() and coverage.read_text() != 'full' and timing['gpu']:
-        timing['gpu'] = {'probe': True}
+    if timing['gpu']:
+        mode = coverage.read_text().strip() if coverage.is_file() else None
+        if mode == 'dependencies':
+            # Binding traces perturb timing even with every buffer queried.
+            # Exclude these runs from performance comparisons and policy training.
+            timing['gpu']['probe'] = True
+        elif mode != 'full':
+            timing['gpu'] = {'probe': True}
     delivered = {swap: sent for _, group in groups for (_, swap), sent in group.items()
                  if lo <= swaps.get(swap, -1) < hi}
     timing['deadline'] = cadence(lines, int(inner), swaps, delivered)

@@ -41,7 +41,8 @@ def sha(path):
 
 
 @contextmanager
-def exclusive(serial, helper):
+def usb(serial):
+    """Serialize both offscreen replays and foreground trials on a device."""
     if not re.fullmatch('[A-Za-z0-9._-]+', serial):
         raise ValueError('expected USB serial')
     devices = run('adb', 'devices', '-l').decode().splitlines()
@@ -50,6 +51,12 @@ def exclusive(serial, helper):
     os.environ['ANDROID_SERIAL'] = serial
     with open(Path(tempfile.gettempdir()) / ('idroid-hl-' + serial + '.lock'), 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+@contextmanager
+def exclusive(serial, helper):
+    with usb(serial):
         foreground()
         if shell('getprop ro.product.model') != 'V2436A':
             raise RuntimeError('unknown screen geometry')
@@ -164,8 +171,13 @@ def drag(directory, inner, plan, vertical=False):
                    ' | grep -E ' + shlex.quote(pattern) + ' || true')
         (directory / key).write_bytes(run('adb', 'exec-out', command))
     options = read_config('gpu-host.args') or b''
-    (directory / 'pass-coverage').write_text('full' if b'M2V_TRACE_PASSES=1' in options.splitlines()
-                                              else 'other')
+    settings = [line for line in options.splitlines() if line.startswith(b'M2V_TRACE_PASSES=')]
+    mode = 'other'
+    if settings == [b'M2V_TRACE_PASSES=1']:
+        mode = 'full'
+    elif settings == [b'M2V_TRACE_PASSES=1:deps']:
+        mode = 'dependencies'
+    (directory / 'pass-coverage').write_text(mode)
     return analyze(sf, directory / 'gpu-host', directory / 'ikernel', inner)
 
 

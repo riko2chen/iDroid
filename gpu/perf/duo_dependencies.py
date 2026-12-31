@@ -31,30 +31,54 @@ def reloads(line, canvas):
     Pairs can overlap at a reload. Their durations must never be added.
     Unknown attachments, missing dependencies and truncation are not proof of independence.
     """
+    for kind, row, _ in _reloads(line, canvas, False):
+        yield kind, row
+
+
+def reload_costs(line, canvas):
+    """Charge each reload once. A prefix has no known XR10 producer.
+
+    Earlier passes in this buffer can bind the eventual reload target and
+    feed a texture back to it. This is useful even if the prior writer was
+    in another buffer. Never join resource IDs across buffers or infer a
+    shader read, a copy cost or a legal reordering from a binding.
+    """
+    for kind, _, ns in _reloads(line, canvas, True):
+        yield kind, None if ns == '?' else int(ns)
+
+
+def _reloads(line, canvas, inspect_prefix):
     if 'm2v-passes ' not in line or ' truncated=false ' not in line:
         return
     spans = SPAN.findall(line)
     deps = DEP.findall(line)
     last = None
-    for i, (label, _, _) in enumerate(spans):
+    for i, (label, _, ns) in enumerate(spans):
         if not label.startswith('R' + canvas + '/0#') or ',RGB10A82PXR10,' not in label.split('/')[1]:
             continue
-        if ',Load+Store>' in label:
-            if last is None:
-                yield 'unknown producer', None
+        attachment = label.split('/')[1]
+        if ',Load+Store>' in attachment:
+            if last is not None:
+                kind, row = _edge(spans, deps, last, i)
+            elif inspect_prefix and i:
+                kind, row = _edge(spans, deps, None, i)
+                kind = 'prefix ' + kind
             else:
-                yield _edge(spans, deps, last, i)
-        last = i if ',Load+Store>' in label or ',Clear+Store>' in label else None
+                kind, row = 'unknown producer', None
+            yield kind, row, ns
+        last = i if ',Load+Store>' in attachment or ',Clear+Store>' in attachment else None
 
 
 def _edge(spans, deps, a, b):
     if len(deps) != len(spans):
         return 'incomplete', None
-    root = int(deps[a][0])
-    if root != int(deps[b][0]) or spans[a][0].split(',')[0] != spans[b][0].split(',')[0]:
+    root = int(deps[b][0])
+    if a is not None and (root != int(deps[a][0]) or
+                          spans[a][0].split(',')[0] != spans[b][0].split(',')[0]):
         return 'different or unknown target', None
     # Zero is a valid hazard ID. The label establishes attachment presence.
-    if any(deps[i][3] == '1' or not re.match(r'R\d+x\d+/0#', spans[i][0]) for i in range(a, b + 1)):
+    if any(deps[i][3] == '1' or not re.match(r'R\d+x\d+/0#', spans[i][0])
+           for i in range(0 if a is None else a, b + 1)):
         return 'incomplete', None
     # Only follow bound reads of a previous slot-zero attachment. A declared
     # resource is not evidence of a shader read. Never follow the final load
@@ -63,7 +87,7 @@ def _edge(spans, deps, a, b):
     reused = False
     middle = set()
     reads_root = False
-    for i in range(a + 1, b + 1):
+    for i in range(0 if a is None else a + 1, b + 1):
         dest, draws, fetches, _, uses = deps[i]
         dest = int(dest)
         reads = [(int(t), int(n)) for kind, t, n in USE.findall(uses) if kind in 'rb']
@@ -74,6 +98,8 @@ def _edge(spans, deps, a, b):
                     'reads first' if reads_root else 'feeds second' if hits else 'unresolved')
             if reused and chain:
                 kind = 'chain-shared-id'
+            if a is None:
+                return kind, None
             ns = [n for _, _, n in spans[a:b + 1]]
             ms = None if '?' in ns else sum(map(int, ns)) / 1e6
             return kind, (tuple(s.split('/')[0] for s, _, _ in spans[a+1:b]),

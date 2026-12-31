@@ -62,3 +62,50 @@ python3 gpu/perf/duo_cadence.py 1 build/hl/b2-001-inner-grids/{ikernel,gpu-host}
 2. Keep the original compositor and display as the reference. Replay immutable, authorized fixture inputs off-device. Shadow-render into private outputs and check both planes at the producer boundary. Use exact comparison where the arithmetic matches. Any color tolerance requires a specified rounding rule and independent alpha/edge checks. Record exact and ambiguous frame associations, coverage and failures. Successful sparse samples give no guarantee about the frames surrounding them.
 3. Measure candidate coverage on inner and cover Home, Today, App Library, Settings and transitions on a provisioned lab phone. Include folds, animation interruptions, lock/unlock and resume, daemon and host restart, and one app that presents remote Metal content. For an early subset, test these to prove that unsupported frames fall back. Preserve transition frames and visual vetoes for status bar, widgets, wallpaper and blur effects. Scripts in [`HL.md`](HL.md) already distinguish requested cadence, acquire, actual presentation and bad layout.
 4. Enable replacement only under an opt-in, firmware-scoped flag after shadow equivalence succeeds. Remove instrumentation from performance measurements. Use randomized independent runs with matched thermal state and report coverage, frame deadline misses, actual fresh presents, 1% low, latency and any new copies or input stalls. Disable by default unless the holdout improves while preserving layout and timings. Rollback is the unmodified renderer on the same display path, with a fresh generation after loss of state. Capture failure never prevents fallback.
+
+## Choosing the first intervention · 2026-12-31 UTC
+
+The two approaches can share a Vulkan renderer. They differ in when it
+receives work and which invariants must be recovered.
+
+* Specialization can retain CA's draw order and display policy. Record a
+  candidate before it has been lowered into an opaque Vulkan secondary
+  command buffer. In the current Metal translator, deferring the primary
+  render pass until `execute_secondary` still leaves encoded draws in the
+  secondary. A transformation that changes the draws needs earlier input.
+  Measure capture and planning costs as well as any removed GPU work.
+* Owning composition requires the resolved display scene before the first
+  original write. At IOMobileFramebuffer `SwapEnd` in
+  [iokit.cpp](../../kernel/iokit.cpp) the guest supplies surfaces and
+  synchronization. Reprocessing that output keeps the original work.
+  The earlier per-display observation point remains unverified. First
+  compare private outputs without altering any presentation event.
+
+In a fixed Home swipe sequence, the `dependencies` profile on the synced
+`075ad957` APK reported these diagnostic costs. A swap here is a complete
+interval between drawn swap anchors in the input window. Count buffers
+by GPU start time and clip union busy time to the whole window. Each
+reload contributes its own pass duration once, even when the pass also
+precedes another reload. All timings in the table are ms per swap.
+
+| Panel | Swaps | GPU busy | Initial XR10 | Reload XR10 | Reload with a possible return path | Other producer feeding reload only |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inner grids | 557 | 14.820 | 3.640 | 6.404 | 4.522 | 1.725 |
+| Cover Home | 1,421 | 6.183 | 2.698 | 1.475 | 1.087 | 0.024 |
+
+A possible return path means that intermediate texture bindings connect
+the XR10 target to a texture bound during its reload. This includes
+ambiguous shared IDs. The inner count was 1,279 of 1,727 reloads, of
+which 428 had a binding path in the command buffer prefix with no known
+earlier XR10 producer in that buffer. The prefix test never joins IDs
+across buffers. It does not establish that the shader executed a sample.
+The remaining columns need not sum to the reload duration because unknown
+producers, incomplete records and one-sided bindings are separate cases.
+
+These are whole draw stages including effects, blending and tile traffic.
+They give no direct estimate of removable bandwidth. As a sensitivity
+check, subtracting even the entire 6.404 ms of inner reload passes from
+the observed busy time leaves 8.416 ms under a fixed workload. This is
+already beyond a 120 Hz interval. Investigate the first composition and
+intermediates alongside any reload optimization. The smaller cover GPU
+time also warrants a separate look at producer and display cadence.
