@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Host-only, offscreen Vulkan experiment. Never acquires an Android surface.
+// Offscreen Vulkan experiment. Never acquires an Android surface.
 #include "scene.h"
 #include <vulkan/vulkan.h>
 
@@ -9,8 +9,8 @@
 #include <random>
 #include <stdexcept>
 
-#ifdef LAB_QUARTZCORE
-void compare_ca(lab::Scene&, const std::function<void(unsigned)>&, unsigned, const char*);
+#if defined(LAB_QUARTZCORE) || defined(LAB_ANDROID)
+#include "recording.h"
 #endif
 
 namespace {
@@ -127,6 +127,8 @@ void compare(Scene& s, Run run, unsigned seed) {
 int main(int argc, char** argv) try {
 #ifdef LAB_QUARTZCORE
   check(argc == 3 || argc == 4);
+#elif defined(LAB_ANDROID)
+  check(argc == 4);
 #else
   check(argc == 3);
 #endif
@@ -219,12 +221,31 @@ int main(int argc, char** argv) try {
                                      VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
   VkCommandBuffer cb;
   vk(vkAllocateCommandBuffers(device, &alloc, &cb));
-  auto dispatch = [&](unsigned n) {
+#ifdef LAB_ANDROID
+  // Use the driver clock for the compute interval. Keep host submission,
+  // visibility to the oracle and synchronous readback outside its endpoints.
+  unsigned bits = families[family].timestampValidBits;
+  check(bits && bits <= 64 && properties.limits.timestampPeriod > 0 &&
+        properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
+  VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
+  qp.queryCount = 2;
+  VkQueryPool poolTime;
+  vk(vkCreateQueryPool(device, &qp, nullptr, &poolTime));
+#endif
+  auto dispatch = [&](unsigned n) -> uint64_t {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     vk(vkBeginCommandBuffer(cb, &begin));
     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+#ifdef LAB_ANDROID
+    vkCmdResetQueryPool(cb, poolTime, 0, 2);
+    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, poolTime, 0);
+#endif
     vkCmdDispatch(cb, n, 1, 1);
+#ifdef LAB_ANDROID
+    vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, poolTime, 1);
+#endif
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr,
                             VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
@@ -235,12 +256,25 @@ int main(int argc, char** argv) try {
     submit.pCommandBuffers = &cb;
     vk(vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE));
     vk(vkQueueWaitIdle(queue));
+#ifdef LAB_ANDROID
+    uint64_t stamps[2];
+    vk(vkGetQueryPoolResults(device, poolTime, 0, 2, sizeof(stamps), stamps, sizeof(uint64_t),
+                             VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT));
+    auto ticks = (stamps[1] - stamps[0]) & (UINT64_MAX >> (64 - bits));
+    check(ticks > 0);
+    return uint64_t(double(properties.limits.timestampPeriod) * ticks + 0.5);
+#else
+    return 0;
+#endif
   };
   const unsigned seed = std::stoul(argv[2]);
   check_occlusion(scene);
   compare(scene, dispatch, seed);
-#ifdef LAB_QUARTZCORE
+#if defined(LAB_QUARTZCORE) || defined(LAB_ANDROID)
   compare_ca(scene, dispatch, seed, argc == 4 ? argv[3] : nullptr);
+#endif
+#ifdef LAB_ANDROID
+  vkDestroyQueryPool(device, poolTime, nullptr);
 #endif
   vkDestroyCommandPool(device, commands, nullptr);
   vkDestroyDescriptorPool(device, pool, nullptr);

@@ -528,3 +528,63 @@ discard. The cause of that navigation is unresolved. Reinstalling the
 original APK with the same warm-up gave 28.93 and 38.17 FPS at status 2.
 Differences in thermal state, restart history and layout rule out a gain
 claim. Restored the normal profile and checked both Home grids.
+
+### Offscreen Android Vulkan replay · 2026-12-31 UTC
+
+The Mac and Android programs now share the recording parser and per-pixel
+oracle. Build the baseline before editing the algorithm, then build a
+second output after the edit. Use locally built trusted code and the
+private recordings from `capture-duo.sh`. To replay a pair of builds
+on the same authorized USB device, run from the project root.
+
+```sh
+src=gpu/perf/ca_lab
+"$src/build-android.sh" build/ca-reference
+# Apply the candidate locally before building the other arm.
+"$src/build-android.sh" build/ca-candidate
+python3 "$src/benchmark.py" build/ca-reference build/ca-candidate \
+    build/hl-vulkan-lab 345 11629 918273 4659 --usb "$ANDROID_SERIAL" \
+    --rounds 4 >build/ca-device.json
+```
+
+The reader uses the foreground trial's device lock. It stages and verifies
+the fixtures, executable and SPIR-V in a temporary directory, uses the
+Android system Vulkan loader, then removes the directory. It never opens a
+display or installs an APK. A driver timestamp pair encloses each dispatched
+compute job. The recorded host time includes planning, submission, the
+synchronous wait and query retrieval. Both exclude reading the fixture,
+counting layer visits and checking the pixels. Idle updates have no GPU
+time. The test does not measure Turnip, CA transactions, guest scheduling,
+cross-process synchronization or physical presentation.
+
+On V2436A with Adreno 750, each arm passed the complete pixel and rejection
+checks. Development used seeds 345, 11629, 918273, 4659, thermal status 0
+before each replay, alternating order, six rounds for the first candidate
+and four for the others. Each cell shows the reference and candidate GPU
+times in µs. Every candidate used the same reference algorithm.
+
+| Candidate | Full p50 | Full p95 | Active update p50 | Active update p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Single rectangle with row and column exclusion masks | 157.0 → 161.5 | 208.7 → 206.6 | 39.1 → 38.3 | 45.1 → 43.2 |
+| Branch around the masks on solid fills | 150.8 → 161.7 | 223.4 → 199.0 | 38.3 → 38.5 | 44.7 → 44.3 |
+| Initialize from the first source if it covers the pixel | 153.2 → 161.5 | 202.0 → 228.1 | 37.8 → 39.8 | 45.1 → 44.8 |
+| Transpose groups of eight tiles into row writes | 154.5 → 152.7 | 216.8 → 192.1 | 38.3 → 40.2 | 44.1 → 45.6 |
+| Restrict row writes to a complete grid | 154.9 → 151.8 | 214.8 → 215.6 | 38.0 → 37.6 | 44.2 → 45.9 |
+
+The first experiment reduced visits to the blend loop on seed 345 from
+1,839 to 442 initial layer tiles and from 928 to 114 update layer tiles.
+On the seven other Mac recordings, full p50 was flat and p95 went from
+324 to 366 µs. The active update median fell from 112 to 101 µs. The
+phone results illustrate why reducing iterations or improving the software
+rasterizer alone cannot qualify an optimization. No output writes were
+removed. Contiguous row writes are only guaranteed on a complete grid,
+which motivated the last candidate.
+
+Validation of the complete-grid branch used six alternating rounds on
+773421, 20076, 810135 and 533893, with thermal status 0. Both arms
+matched both planes on 864 admitted frames each and rejected the other
+288 as expected. Median / p95 GPU µs went from 159.2 / 225.9 to
+152.8 / 223.1 full and from 39.8 / 46.0 to 40.7 / 47.2 on active
+updates. Keep the existing shader. A common binary affected the measured
+update distribution despite preserving the original sparse mapping.
+The cause of this small difference is uncertain.
