@@ -22,6 +22,13 @@ On vivo, the earlier build at `2b31f0e9` repeatedly restarted during the first
 fix handles a refused console open in the child's file actions while preserving
 errors for other files. Keep this fix in the base when reproducing Duo results.
 
+The [toolchain merge](https://github.com/riko2chen/iDroid/commit/142f73505e6efaad137b61a4abf46a86acf49b34)
+takes [main at c3754675](https://github.com/tiann/iDroid/commit/c3754675e06c5048bf496fdeb2d987f20a8e3a00),
+including the default NDK r30 transition [#5970](https://github.com/tiann/iDroid/pull/5970).
+The vivo APK tested at `cd251c87` used NDK r29. It contains the panel-specific
+status bar correction on top of `6e2bb756`. The subsequent lab, measurement and
+toolchain changes are separate from that installed build.
+
 ### Open dependencies
 
 | Source and target | Recorded head | Contribution and integration |

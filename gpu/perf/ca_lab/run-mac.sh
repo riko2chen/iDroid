@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 sdk=${ANDROID_HOME:-"$HOME/Library/Android/sdk"}
-ndk=${ANDROID_NDK_HOME:-"$sdk/ndk/29.0.14206865"}
+ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK:-"$sdk/ndk/30.0.16248370"}}
 vk="$sdk/emulator/lib64/vulkan"
 out=build/hl-vulkan-lab
 mkdir -p "$out"
