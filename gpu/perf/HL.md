@@ -447,3 +447,35 @@ Grouping did not remove any writes. The extra scan and reduced parallelism
 are possible costs. Host variability is large, particularly for the four-tile
 tail. Keep the original literal path. None of the temporary variants passed
 both full and update latency checks. None went into an APK.
+
+### Visibility after the handoff · isolated follow-up
+
+A temporary diagnostic recorded the SpringBoard cell visibility arguments,
+window dimensions and positions on the fitted Duo. A right list at x=418,
+width 430 on the 844-point window received 24 visible cells before a switch.
+After returning it could get six visible and 18 prefetched at the same position.
+Prefetch can retain the views. That count alone cannot prove a blank widget.
+A separate handoff under synchronous logging produced a rotated, overlapping
+desktop. Discard its timing and keep this failure distinct from the clean runs.
+
+The temporary candidate treated the right Home page as fully visible only
+when it was centered in the second slot, vertically contained, attached to
+the inner icon scroll view, not editing and already reported partly visible
+with a nonempty visible set. It left hidden lists, Today, App Library and
+the cover under the original management. The local patch against `85ee54be`
+has SHA-256 `469e1bd5d03dfa853b26adc4458da8411a66adf1ddb71961bffff81aeb3773c3`.
+
+* Candidate, two trials beginning on inner grids, then cover page two,
+  cover Home and unfold. Both showed the small Calendar beside Today.
+  Restoring the unmodified `075ad957` APK and repeating the same route
+  reproduced the blank Calendar.
+* Candidate, two more trials returning from cover page two to inner grids.
+  App Library and both grids on return passed both times. The control folded
+  to cover Home and returned to Today. The small Calendar was blank, Library
+  groups were empty and 14 expected second-page icon slots were missing on
+  return. This route difference prevents a matched Library comparison.
+
+This is a hypothesis about partial visibility. No policy change ships in the
+app. Repeat with the same page selected on both panels, check editing, cold
+launch, both animation directions, input latency and physical folds before
+considering a change. Keep the visual veto even when timing improves.

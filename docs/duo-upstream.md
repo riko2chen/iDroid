@@ -33,6 +33,11 @@ open PR was imported during this sync. The following adjustments belong to the f
 | [#5914](https://github.com/tiann/iDroid/pull/5914) · Dynamic Island default | [cd251c87](https://github.com/riko2chen/iDroid/commit/cd251c87b18586cbfa2a7fdb169d676b4251a63e) and [075ad957](https://github.com/riko2chen/iDroid/commit/075ad957d7e8d753440f6b3ea5aa4dacc65e531b) | Preserve the Duo split fallback. Its two live displays can ask for different widths concurrently. The second build separates their metrics. Both local device builds used NDK r29. Only the second includes the r30 default from main. |
 | [#5954](https://github.com/tiann/iDroid/pull/5954) · daemon package resolution | [f75c73e9](https://github.com/riko2chen/iDroid/commit/f75c73e9de2c1bd15b32d54e2cabbe5026489186) | ArchiveKit moved from 1.0.0 to 1.0.2. The fork stages the binary on Linux for the self-hosted Mac. Read its URL and checksum from the locked revision. This workflow is specific to the fork. |
 
+The [fork build at f75c73e9](https://github.com/riko2chen/iDroid/actions/runs/52932551088)
+passed the self-hosted macOS job and the Linux APK job with NDK r30.
+This run did not publish a release. The local device checks in the
+[experiment ledger](../gpu/perf/HL.md) identify their own APK and toolchain.
+
 ### Open dependencies
 
 | Source and target | Recorded head | Contribution and integration |
