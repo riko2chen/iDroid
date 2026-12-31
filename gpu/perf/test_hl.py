@@ -59,6 +59,12 @@ class Evaluation(unittest.TestCase):
                          {'prefix chain': dict(count=1, ms_per_swap=1),
                           'unresolved': dict(count=1, ms_per_swap=1.5)})
         self.assertNotIn('reload_bindings', costs(row.replace('=3000000 ', '=? ')))
+        self.assertNotIn('top_reload_chains', costs(row))
+        chain = row.replace('R4x4', 'R5x5/0#3,RGB10A82PXR10,Private,Clear+Store>1+0@0=300000 R4x4')
+        chain = chain.replace('dep=9', 'dep=7:1:0:0 dep=9')
+        self.assertEqual(costs(chain)['top_reload_chains'],
+                         [dict(sizes=['R4x4'], count=1, ms_per_swap=1)])
+        self.assertNotIn('top_reload_chains', costs(chain.replace('=3000000 ', '=? ')))
         self.assertNotIn('reload_paths', costs(row.replace('=3000000 ', '=? ')))
         scratch = '/1#7,RGBA16Float,Memoryless,DontCare+DontCare>1+0/2#9,R32Float,Memoryless,DontCare+DontCare>1+0'
         traced = row.replace('@0=2000000', scratch+'~6@0=2000000').replace('@0=3000000', '@1=3000000')

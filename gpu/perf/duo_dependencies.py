@@ -43,8 +43,14 @@ def reload_costs(line, canvas):
     in another buffer. Never join resource IDs across buffers or infer a
     shader read, a copy cost or a legal reordering from a binding.
     """
-    for kind, _, ns in _reloads(line, canvas, True):
-        yield kind, None if ns == '?' else int(ns)
+    for kind, _, ns in reload_samples(line, canvas):
+        yield kind, ns
+
+
+def reload_samples(line, canvas):
+    """Keep the ordered intervening canvas sizes when both endpoints are known."""
+    for kind, row, ns in _reloads(line, canvas, True):
+        yield kind, row[0] if row else None, None if ns == '?' else int(ns)
 
 
 def _reloads(line, canvas, inspect_prefix):

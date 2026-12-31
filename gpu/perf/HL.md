@@ -900,3 +900,130 @@ trace 881 such reloads with an unambiguous binding chain cost 48.6%
 of total reload time. Binding chains alone cannot prove a shader's
 read footprint. Do not drop a persistent load, disable a filter or
 force render-pass fusion based on those counters.
+
+### Resolve the visibility rectangle before SpringBoard picks grid cells
+
+A bounded call-stack sample disturbed one diagnostic run enough to lose
+the presentation window. Reject the timing. A separate lab build marked
+dynamic scope entry and exit for the typed methods observed on 24B91034.
+On horizontal reveal, SBFolderView's column update and the Today controller's
+row update issued the two projections. In a vertical run, 175 changes
+occurred inside the row update and 169 outside it. The latter need not
+be nested in the column update. A direct trace of the visible rectangle
+returned for the list identified the geometry error on both axes.
+
+| List origin in window | Original local rect x/y/w/h | Physical clip w/h | Action |
+| --- | --- | --- | --- |
+| −426, 0 | 426 / 0 / 4 / 951 | 0 / 831 | Empty, native hidden transition |
+| −423.5, 0 | 423.5 / 0 / 6.5 / 951 | 2.5 / 831 | Include the nested scroll viewport's rows |
+| −4, −74 | 4 / 74 / 426 / 951 | 422 / 831 | Bound to the 422 × 831 viewport in list space |
+
+The 4 pt overhang belongs to the centered 430 pt phone grid. The 120 pt
+difference in heights belongs to the stationary dock. Do not resize the
+list or change the projection of touches. While some part of Today is
+onscreen, use its own viewport width to make the same rows eligible even
+during a horizontal reveal. The wrapper still clips the actual pixels.
+An offscreen page has no visible columns. Leave the edit path, other
+folders, reserved pages and the cover to the original implementation.
+There is no per-cell hook, retained scene, learned mask, or dependency on
+a count of widgets in this version.
+
+The geometry probe (normal cell callbacks, lab library) recorded 310
+adjacent horizontal swap pairs. Mean pre-canvas / canvas / tail were
+12.69 / 2.78 / 1.07 ms including 0.46 ms of pre-canvas visibility work.
+At x = −426 the list was now hidden. It still alternated seven and eight
+complete rows during motion. A count of changed indices is a poor cost
+model when the expensive backing views span multiple cells.
+
+**Rejected extension to vertical scrolling.** During vertical-only gestures
+the established 951 pt projection sometimes counted rows below the dock.
+Bounding it to 831 pt also when the wrapper was at rest reduced mean
+pre-canvas visibility occupancy from 8.48 to 3.86 ms, and measured XR10
+reload time from 13.00 to 11.05 ms in consecutive lab runs at thermal
+status 1. The diagnostic hooks did different amounts of work. The change
+did not eliminate any stage family. Counts of presentation gaps ≥50 ms
+increased from 16 to 20. Normal builds gave 31.70 FPS versus 34.43 FPS
+in the original control. Restore the original calculation for the fully
+docked viewport. Do not present the lab timing as a GPU speedup.
+
+Another unmodified 075ad957 run, and runs with the earlier geometry-only
+versions, showed the desktop rotated and overlapping on return from cover
+Home. The Android display remained at rotation zero. Discard the failed
+handoffs, keeping their pre-fold metrics for diagnosis. A blank grid and
+an incorrect orientation are separate failures.
+
+### Clean geometry retest on USB
+
+Run the 075ad957 payload and then the bounded rectangle with the same
+Android classes, Turnip, GPU libraries, cover and book canvases. The
+additional guard for a stationary, centered right grid only widens an
+already visible full-height rectangle. No cell or widget hooks. Two
+other builds tried an extra settled orientation notification and an
+earlier asynchronous notification at hinge change. Both still rotated
+Home on reopen. Remove both experiments.
+
+From the two-page grid, swipe at y=74%, x=34→66% and back four times.
+From Today, scroll at x=25%, y=68→30% and back four times. Repeat the
+first test for three round trips. On cover Home use x=18→82% and back
+twice. Use 850 ms gestures and strict overlapping SurfaceFlinger
+snapshots. Run `python3 gpu/perf/hl_producer.py --present-only DIR ...`
+on the recorded directories. The first presentation is relative to the
+command start, not a measurement of touch latency. Compare the complete
+windows, including the slow first command. Both builds started each
+inner window at Android thermal status 0.
+
+| Route | Control FPS | Geometry FPS | p95 gap ms, control → geometry | ≥50 ms gaps | 1% low FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inner Today, 8 commands | 24.99 | 62.97 | 83.34 → 25.00 | 82 → 3 | 7.74 → 10.17 |
+| Inner vertical, 8 commands | 34.43 | 45.39 | 75.01 → 41.67 | 22 → 11 | 5.65 → 12.10 |
+| Inner Today, 6 commands | 25.10 | 65.97 | 75.01 → 19.45 | 59 → 1 | 12.00 → 24.00 |
+| Cover Today, 4 commands | 65.29 | 63.84 | 27.77 → 24.99 | 3 → 5 | 13.67 → 8.18 |
+
+The cover also ran at thermal status 0. No improvement there. On the
+book, first horizontal commands still scored only 41.4 and 46.7 FPS.
+The vertical result is a single clean window with a different preceding
+swipe history. There is no change to the settled vertical path and no
+verified reduction of XR10 reload cost. The screenshot checks caught
+the rotated desktop on the first switch from cover Home back to Today
+in this build as well. Do not treat these pre-switch results as an
+acceptance test. All switches used temporary Android display states
+on a physically open device, without mechanical hinge movement.
+
+A second split by the first colour attachment explains why scroll is
+expensive even though its initial XR10 pass is faster. Count recorded
+render passes in buffers starting between the first and last in-window
+swaps. These are pass times, not transferable byte counts or a partition
+of the GPU busy union.
+
+| Original lab | Swaps | XR10 clear ms/swap | XR10 reloads/swap | ms/reload | BGRA10XR passes/swap | RGBA16Float passes/swap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Horizontal | 256 | 3.587 | 626/256 = 2.45 | 2.59 | 12.03 | 1.30 |
+| Vertical | 295 | 2.488 | 2363/295 = 8.01 | 1.36 | 25.15 | 14.33 |
+
+The extra cost is dominated by returning to the persistent canvas
+more often. Smaller intermediate targets also proliferate. On another
+vertical recording there were 2,214 reloads in 271 swaps, 11.048 ms per
+swap. Measure the actual inter-pass reads before attempting to group
+the small intermediates. Moving a backdrop read across an earlier draw
+can change its input, even with disjoint final widget rectangles.
+
+`hl_metrics.gpu` now reports the top intervening sizes for unambiguous
+binding chains. A single R186x186 lies between the two full-size passes
+in 941 chains in the first scroll recording and 778 in the other.
+The following full-size reload accounts for 5.839 and 5.590 ms per
+swap respectively. These values are subsets of total reload time.
+The small pass itself is cheap. Its dimensions do not constrain the
+input reads or the work of the following full-size pass.
+
+A third orientation test packaged a consistent pose and hinge in the
+same device-state event on fitted portrait panel switches. The local
+event sequence check passed but reopening from cover Home after two
+Today round trips still rotated the desktop. Revert the kernel and
+host-link changes. This leaves the cause of the rotation open.
+
+The geometry correction remains **opt-in** pending the handoff gate.
+With the regular installer, kernel and GPU prerequisites built on macOS,
+run `IDROID_DUO_TODAY_CLIP=1 scripts/build-apk.sh` to reproduce the
+clean geometry candidate. It can also be combined with the CA lab and
+Home tracing flags. Omit the clip flag and rebuild to use the normal
+guest library. The host layout test compiles both configurations.

@@ -102,6 +102,7 @@ def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
     busy, xr = [], []
     stages, duration = Counter(), Counter()
     reload_counts, reload_ns = Counter(), Counter()
+    chain_counts, chain_ns = Counter(), Counter()
     paths, path_ns = Counter(), Counter()
     samples = []
     missing = invalid = 0
@@ -123,10 +124,13 @@ def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
             continue
         samples.append(line)
         if ' dep=' in line:
-            for kind, elapsed in duo_dependencies.reload_costs(line, canvas):
+            for kind, shape, elapsed in duo_dependencies.reload_samples(line, canvas):
                 if elapsed is not None:
                     reload_counts[kind] += 1
                     reload_ns[kind] += elapsed
+                    if kind == 'chain' and shape:
+                        chain_counts[shape] += 1
+                        chain_ns[shape] += elapsed
         for size, desc, interrupts, elapsed in duo_passes.PASS.findall(line):
             if size == 'R' + canvas and ',RGB10A82PXR10,' in desc.partition('/')[2].partition('/')[0]:
                 action = desc.split(',', 3)[3].partition('>')[0]
@@ -159,6 +163,13 @@ def gpu(lines, canvas, lo=0, hi=2**63, *, long_enqueues=()):
             result['reload_bindings'] = {
                 k: dict(count=count, ms_per_swap=round(reload_ns[k] / n / 1e6, 3))
                 for k, count in reload_counts.items()}
+            # Subset of 'chain'. Charge only the final reload. The sizes
+            # describe intervening passes, not a proven sampling footprint.
+            if chain_ns:
+                result['top_reload_chains'] = [
+                    dict(sizes=list(shape), count=chain_counts[shape],
+                         ms_per_swap=round(ns / n / 1e6, 3))
+                    for shape, ns in chain_ns.most_common(8)]
         result.update(busy_ms=round(union(busy, first, last) / n / 1e6, 3),
                       xr10_per_swap=round(len(xr) / n, 3),
                       stage_ms_per_swap={k: round(t / n / 1e6, 3) for k, t in duration.items()},
