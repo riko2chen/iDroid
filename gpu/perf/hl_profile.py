@@ -9,8 +9,13 @@ import subprocess
 import hl_device as dev
 
 KERNEL, HOST = 'ikernel.args', 'gpu-host.args'
+# Compare pass placement under the same dependency trace. Keep Turnip SAFE's
+# uncompressed targets and the saved driver preference intact.
+TURNIP = {'turnip-gmem': 'TU_DEBUG=gmem,noubwc',
+          'turnip-sysmem': 'TU_DEBUG=sysmem,noubwc',
+          'turnip-profiled': 'TU_AUTOTUNE_ALGO=profiled_imm'}
 PROFILES = ('current', 'baseline', 'clean', 'queue', 'ca', 'ca-trace',
-            'xr-shadow', 'xr', 'uv', 'dependencies', 'batch', 'tasks', 'tasks-home')
+            'xr-shadow', 'xr', 'uv', 'dependencies', 'batch', 'tasks', 'tasks-home', *TURNIP)
 
 
 def profile(name, saved):
@@ -36,7 +41,11 @@ def profile(name, saved):
         extra += ['--only', 'backboardd', '--guest-env', 'IDROID_CA_TASKS=1']
     trace = {'uv': '63:uv=auto', 'dependencies': '1:deps', 'tasks': '1:deps', 'tasks-home': '1:deps',
              'batch': '8:batch'}.get(name, '1')
+    if name in TURNIP:
+        trace = '1:deps'
     host = ['--env', 'M2V_TRACE_PASSES=' + trace, '--trace-frames']
+    if name in TURNIP:
+        host += ['--env', TURNIP[name]]
     if name == 'tasks-home':
         host += ['--env', 'IDROID_CA_HOME=1']
     if name.startswith('xr') or name == 'tasks-home':

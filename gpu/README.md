@@ -625,7 +625,12 @@ For actual fragment shader coordinates, start a diagnostic boot with
 `M2V_TRACE_PASSES=63:uv=auto` and run
 `python3 gpu/perf/duo_uv.py home.log settings.log` on the GPU host logs.
 The probe rotates through XR10 draw parts 1, 7 and 9 and checks the first bound read of
-an earlier XR10 target in an eligible BGRA10XR or RGBA16Float pass. An explicit
+an earlier XR10 target in an eligible BGRA10XR or RGBA16Float pass. If the last
+probe was that intermediate, the probe also follows its first fragment binding
+back to the same canvas on the very next pass, within the four-probe limit.
+Use `python3 gpu/perf/duo_uv.py --bridge 186x186 home.log` for JSON lines with
+the matched sides of each dependency. An empty list means no verified site on
+that side. Draw numbers start at one and pass indices at zero. An explicit
 `:uv=9` selects XR10 draw part 9 alone. The report groups observed coordinate extrema
 per pipeline and sample instruction. `verified-xr10-source` requires an exact descriptor
 match to the earlier XR10 attachment, including its separate alpha plane when present.

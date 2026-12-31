@@ -147,6 +147,12 @@ class Evaluation(unittest.TestCase):
         saved = {profiles.KERNEL: b'--p-cores\nSpringBoard\n', profiles.HOST: None}
         self.assertIn(b'--duo-adaptive-queue', profiles.profile('queue', saved)[profiles.KERNEL])
         self.assertIn(b'IDROID_CA_DEMAND_POLICY=1', profiles.profile('ca', saved)[profiles.KERNEL])
+        reference = profiles.profile('dependencies', saved)
+        for name, option in profiles.TURNIP.items():
+            candidate = profiles.profile(name, saved)
+            self.assertEqual(reference[profiles.KERNEL], candidate[profiles.KERNEL])
+            self.assertEqual(reference[profiles.HOST] + f'--env\n{option}\n'.encode(),
+                             candidate[profiles.HOST])
         self.assertIsNone(profiles.profile('clean', saved)[profiles.HOST])
         with self.assertRaises(ValueError):
             profiles.profile('baseline', profiles.profile('queue', saved))

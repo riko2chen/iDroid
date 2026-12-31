@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Thu, 31 Dec 2026 05:23:50 -0800
+Subject: [PATCH] Runtime: follow adjacent XR10 return bindings in automatic UV
+ traces
+
+Keep the four-probe limit and match a previously sampled intermediate to a fragment binding on the original target. Fixed draw ordinals miss consumers that move between passes. The dependency only selects a probe and never affects rendering. Validated with four pass_trace unit tests.
+
+Signed-off-by: Riko <symeonchen@gmail.com>
+Upstream-Status: Pending
+---
+ crates/metal2vulkan-runtime/src/pass_trace.rs | 51 ++++++++++++++++++-
+ 1 file changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/pass_trace.rs b/crates/metal2vulkan-runtime/src/pass_trace.rs
+index 365533663b67018104408f6b17656c31bb620896..c3028b0036d5672796013b0d42b13ae2302bd309 100644
+--- a/crates/metal2vulkan-runtime/src/pass_trace.rs
++++ b/crates/metal2vulkan-runtime/src/pass_trace.rs
+@@ -46,6 +46,22 @@ struct Span {
+     area: Option<(vk::Rect2D, Option<vk::Rect2D>, vk::Rect2D, &'static str)>,
+ }
+ 
++impl Span {
++    // Follow a probed intermediate back to its source canvas. This is a candidate
++    // for a coordinate probe only. The descriptor and instruction decide what ran.
++    fn returns_to_canvas(&self, index: usize, previous: &crate::uv_trace::Request) -> bool {
++        self.xr10
++            && !self.overflow
++            && previous.span + 1 == index
++            && previous.span > 0
++            && previous.source == Some((previous.span - 1, self.target))
++            && previous.target != self.target
++            && self.uses.iter().any(|&(id, draw, access)| {
++                id == previous.target && draw == self.draws && matches!(access, 'r' | 'b')
++            })
++    }
++}
++
+ /// A private, bounded query pool. Dropped command buffers never lend out unwritten queries.
+ pub(crate) struct Trace {
+     uv: Vec<crate::uv_trace::Sample>,
+@@ -243,7 +259,12 @@ impl Trace {
+         let (span, earlier) = self.spans.split_last()?;
+         let source = if span.xr10 {
+             if Some(span.draws) != self.uv_target {
+-                return None;
++                let previous = &self.uv.last()?.request;
++                if !span.returns_to_canvas(earlier.len(), previous)
++                    || !sampled_fragment(previous.target)
++                {
++                    return None;
++                }
+             }
+             None
+         } else {
+@@ -643,6 +664,34 @@ fn discard_label_reports_colour_depth_and_stencil_bits() {
+     }
+ }
+ 
++#[test]
++fn probe_intermediate_at_the_first_matching_consumer() {
++    let request = crate::uv_trace::Request {
++        span: 1,
++        draw: 1,
++        target: 4,
++        source: Some((0, 0)),
++    };
++    let mut span = Span {
++        xr10: true,
++        target: 0,
++        draws: 5,
++        uses: vec![(4, 5, 'r')],
++        ..Span::default()
++    };
++    assert!(span.returns_to_canvas(2, &request));
++    assert!(!span.returns_to_canvas(3, &request));
++    span.target = 9;
++    assert!(!span.returns_to_canvas(2, &request));
++    span.target = 0;
++    span.uses[0].2 = 'w';
++    assert!(!span.returns_to_canvas(2, &request));
++    span.uses[0].2 = 'b';
++    assert!(span.returns_to_canvas(2, &request));
++    span.draws = 6;
++    assert!(!span.returns_to_canvas(2, &request));
++}
++
+ #[test]
+ fn dependency_sampling_is_opt_in() {
+     assert_eq!(sampling("4"), (4, false, MarkMode::Off, None));

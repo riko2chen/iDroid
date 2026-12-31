@@ -128,3 +128,4 @@ Runtime-attribute-sampled-XR10-coordinates-to-live-t.patch
 Runtime-Discard-transient-XR10-scratch-on-clear-and-.patch
 Tests-Exercise-XR10-scratch-without-raster-ordering-.patch
 Runtime-measure-and-bound-deferred-XR10-reload-areas.patch
+Runtime-follow-adjacent-XR10-return-bindings-in-auto.patch

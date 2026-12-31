@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 import math
 from pathlib import Path
 import re
 
-from duo_dependencies import DEP, SPAN
+from duo_dependencies import DEP, SPAN, USE
 
 
 DRAW = re.compile(r' uvdraw=(\d+):(\d+):(\d+):(\d+)-(\d+):(\d+)-(\d+):(\d+)'
@@ -111,6 +112,60 @@ def read_row(line):
     return draws, sources, samples
 
 
+def bridge_samples(line, extent):
+    """Trace XR10 → one intermediate → same XR10, within one buffer.
+
+    Keep observed sample coordinates separate from the raster scissor and
+    from binding-only evidence. Missing sites never imply a vacant region.
+    """
+    if 'm2v-passes ' not in line or ' truncated=false ' not in line or f' R{extent}/' not in line:
+        return
+    spans, deps = SPAN.findall(line), DEP.findall(line)
+    if len(spans) != len(deps):
+        return
+    _, _, samples = read_row(line)
+    sources = {tuple(map(int, row)) for row in SOURCE.findall(line)}
+    for i in range(1, len(spans) - 1):
+        before, middle, after = [x[0].split('/')[0:2] for x in spans[i - 1:i + 2]]
+        if (middle[0] != 'R' + extent or len(middle) != 2 or not middle[1].startswith('0#')
+                or not all(XR10.match(spans[j][0]) and deps[j][3] == '0' for j in (i - 1, i + 1))
+                or deps[i][3] != '0' or before[0] != after[0]
+                or before[1].split(',')[0] != after[1].split(',')[0]
+                or '+Store>' not in before[1] or '+Store>' not in middle[1]
+                or ',Load+Store>' not in after[1]):
+            continue
+        root, temp, dest = [int(d[0]) for d in deps[i - 1:i + 2]]
+        if root != dest or temp == root:
+            continue
+
+        def reads(j, hazard):
+            return {int(n) for mode, target, n in USE.findall(deps[j][4])
+                    if mode in 'rb' and int(target) == hazard and 0 < int(n) <= int(deps[j][1])}
+
+        incoming, outgoing = reads(i, root), reads(i + 1, temp)
+        if not incoming or not outgoing:
+            continue
+
+        def sites(j, hazard, shape, ordinals):
+            for s in samples:
+                d = s.draw
+                if (d.span != j or d.ordinal not in ordinals or d.hazard != int(deps[j][0])
+                        or not s.texture or s.texture[0] != hazard
+                        or f'{s.texture[1]}x{s.texture[2]}' != shape):
+                    continue
+                if j == i and (not s.xr10_source or (i, d.ordinal, i - 1, root) not in sources):
+                    continue
+                yield dict(draw=d.ordinal, plane=s.plane, op=OPS.get(s.operation, s.operation),
+                           operands=s.operands, bounds=s.coordinates, scissor=d.region,
+                           omitted=d.omitted, pipeline=s.pipeline, site=s.site)
+
+        yield dict(span=i, canvas=before[0][1:], extent=extent, canvas_id=root, middle_id=temp,
+                   first_binding=min(outgoing), reload_draws=int(deps[i + 1][1]),
+                   interrupts=[int(x[1]) for x in spans[i - 1:i + 2]],
+                   reads=list(sites(i, root, before[0][1:], incoming)),
+                   consumers=list(sites(i + 1, temp, extent, outgoing)))
+
+
 def summarize(path, limit=24):
     counts = Counter()
     draws_by_region = Counter()
@@ -156,10 +211,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs', nargs='+', type=Path)
     parser.add_argument('--limit', type=int, default=24, help='maximum sample site rows per log')
+    parser.add_argument('--bridge', metavar='WxH',
+                        help='emit JSON lines for same-buffer XR10 round trips through this size')
     args = parser.parse_args()
     if args.limit < 0:
         parser.error('--limit must be nonnegative')
+    if args.bridge and not re.fullmatch(r'[1-9]\d*x[1-9]\d*', args.bridge):
+        parser.error('expected positive WxH')
     for path in args.logs:
+        if args.bridge:
+            with path.open(errors='replace') as log:
+                for number, line in enumerate(log, 1):
+                    for row in bridge_samples(line, args.bridge):
+                        print(json.dumps(dict(file=str(path), line=number, **row)))
+            continue
         summarize(path, args.limit)
 
 

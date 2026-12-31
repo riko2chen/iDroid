@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
 
-from duo_uv import read_row
+from duo_uv import bridge_samples, read_row
 
 
 ROW = ('m2v-passes start=1 ns=8 truncated=false '
@@ -16,6 +16,29 @@ ROW = ('m2v-passes start=1 ns=8 truncated=false '
 
 
 class UvTrace(unittest.TestCase):
+    def test_bridge_requires_same_target_and_distinct_bound_texture(self):
+        line = ROW + (' R10x20/0#32,RGB10A82PXR10,Private,Load+Store>0+0@0=2 '
+                      'dep=0:3:1:0,r57.2 uvdraw=2:2:0:0-9:2-18:1,0.57 '
+                      'uv=2:2:0:61:0:87:0x1:0:1:0:1 '
+                      'uvdesc=2:2:0:1:0:11:11 uvtexture=2:2:0:57:4x5')
+        row, = bridge_samples(line, '4x5')
+        self.assertEqual(row['reads'][0]['bounds'], (-.2, .4, .1, .9))
+        self.assertEqual(row['consumers'][0]['scissor'], (0, 9, 2, 18))
+        self.assertEqual(row['consumers'][0]['omitted'], 1)
+        self.assertEqual(row['first_binding'], 2)
+        self.assertEqual((row['canvas_id'], row['middle_id']), (0, 57))
+        self.assertEqual(row['interrupts'], [0, 0, 0])
+        row, = bridge_samples(line.replace('uvsource=1:1:0:0', ''), '4x5')
+        self.assertEqual(row['reads'], [])
+        self.assertEqual(len(row['consumers']), 1)
+        for old, new in [('false', 'true'), ('r57.2', 'r57.4'), ('0:3:1:0', '4:3:1:0'),
+                         ('Load+Store', 'Clear+Store'), ('57:1:0:0', '57:1:0:1'),
+                         ('r0.1', 'w0.1'), ('r57.2', 'd57.2'),
+                         ('DontCare+Store', 'DontCare+DontCare'), ('0#5,', '1#5,')]:
+            self.assertFalse(list(bridge_samples(line.replace(old, new), '4x5')))
+        row, = bridge_samples(line.replace('11:11', '11:12'), '4x5')
+        self.assertEqual(row['consumers'], [])
+
     def test_exact_source_and_other_bound_texture(self):
         draws, sources, samples = read_row(ROW + '\n')
         draw = draws[1, 1]
