@@ -1,9 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import unittest
-from duo_cadence import sample, p95
+from duo_cadence import heartbeat_bins, sample, p95
 
 
 class Cadence(unittest.TestCase):
+    def test_lead_keeps_late_submissions_but_not_absent_targets(self):
+        rows = [f'duo cadence: display=1 swap={i} submitted=48000 requested={t}'
+                for i, t in enumerate([72000, 24000, 0, 48000])]
+        self.assertEqual(sample(rows, 1)['lead'], [1, -1, 0])
+        self.assertFalse(sample(rows, 0)['lead'])
+
+    def test_heartbeat_bins_do_not_force_a_divisor(self):
+        self.assertEqual(heartbeat_bins([8.33, 16.67, 16.6, 12.5, .1], 120),
+                         {1: 1, 2: 2, 'other': 2})
+        self.assertEqual(heartbeat_bins([8.33, 12.5], 240), {2: 1, 3: 1})
+
     def test_display_and_swap_boundaries(self):
         rows = [f'duo cadence: display={panel} swap={i} submitted={i*210000} requested={i*400000}'
                 for panel, i in [(1, 1), (1, 2), (0, 3), (1, 4), (1, 6)]]

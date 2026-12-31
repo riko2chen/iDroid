@@ -436,12 +436,15 @@ elapsed time includes the pauses between swipes.
 On the V2436A the Duo preset uses one fixed GPU drawable for both displays.
 The app places it by the active panel aspect. Only matching IOSurfaces
 on the selected display go through the relay. Create `files/duo/no-cover-relay`
-and restart the guest to use the cover canvas and the stock beat again.
-The 120 Hz preset with both relays uses a Core Animation heartbeat of 200
-to counter the observed half-rate drag cadence. This changes scheduling
-opportunities, not the Android refresh rate or the number of new frames.
+and restart the guest to use the cover canvas and the explicit refresh beat.
+The 120 Hz preset with both relays publishes the panel interval through
+IOMFBDisplayRefresh and leaves the Core Animation heartbeat unset. An
+explicit 120 heartbeat in backboardd made the Duo Home Screen request
+16.67 ms intervals even with ample time left at submission. Removing
+the override allowed 8.33 ms requests. The cover also requested 12.5 ms.
 For an A/B test with the same relay, supply `--system-env` followed by
 `CA_HEARTBEAT_RATE=120` on the next line of `files/duo/ikernel.args`.
+Remove both lines and reboot the guest for the native timing control.
 Check `dumpsys thermalservice` at both ends. The battery temperature alone
 can miss chassis throttling during repeated boots.
 
@@ -454,6 +457,10 @@ Remove the added options after profiling. Guest request and submission
 intervals use consecutive swap IDs on the selected display. Host entries
 have no panel ID, so exclude transitions. Queue spans swap enqueue to host
 start, draw spans Posted to Notified, and total ends at host completion.
+Lead is requested time minus submission time in the guest, including
+late swaps. It measures time remaining at submission, not GPU completion.
+For an explicit beat, pass `--heartbeat 120` to count intervals within
+5% of one beat of an integer multiple. Omit it for native scheduling.
 These are elapsed times including waits. Use SurfaceFlinger separately for
 actual presentation intervals. For a reader control set `--env` and
 `IDROID_PRESENT_RING=0` on separate lines in the host arguments.

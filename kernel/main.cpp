@@ -311,13 +311,13 @@ int main(int argc, char** argv) {
   }
   if (iokit::g_duo_inner_relay && identity::get().panel2_width && iokit::g_panel_width &&
       uint64_t(iokit::g_panel_width) * iokit::g_panel_height <= 1600000) {
-    // On the dual relay the Duo Home Screen submitted 45 swaps/s at
-    // a 90 Hz beat and 60 at 120. Give Core Animation more scheduling
-    // opportunities without changing the panel period, fences or timestamps.
-    // At 200 the cover delivered 85 frames/s. 240 built up a queue.
+    // sync_display_timing publishes the 120 Hz panel period to both shims.
+    // An explicit 120 heartbeat in backboardd spaces Duo Home Screen
+    // requests two periods apart. Let CA derive its beat from the panel.
+    // Explicit --system-env / --guest-env overrides still work.
     if (iokit::g_duo_cover_relay && hostlink::g_refresh_hz == 120) {
-      proc::g_panel_env = "CA_HEARTBEAT_RATE=200";
-      logf("Duo: dual GPU relay, default Core Animation heartbeat 200");
+      proc::g_panel_env = nullptr;
+      logf("Duo: dual GPU relay, using panel timing without a default heartbeat override");
     }
     hostlink::g_scan_limit = 120;
     logf("Duo: refresh %d Hz, cover scan limit %d Hz", hostlink::g_refresh_hz, hostlink::g_scan_limit);
