@@ -146,9 +146,10 @@ def _today(screen, cover):
 
 def _status(screen, cover, settings=False):
     # White text on the fixture wallpaper and dark text in light Settings.
-    # Test the clock and the system indicators separately.
+    # Both layouts use their own display width. A cover clock at .40 and
+    # indicators at .62 mean it still has the unfolded panel's metrics.
     foreground = (lambda p: max(p) < 123) if settings else _white
-    positions = (.40, .62) if cover and settings else (.18, .83)
+    positions = (.18, .83)
     width = .13 if cover else .09
     return all(screen.fraction(x, .026, width, .031, foreground) > .005 for x in positions)
 

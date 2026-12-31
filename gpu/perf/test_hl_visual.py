@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from hl_visual import COVER, COVER_ROWS, inspect_image
+from hl_visual import COVER, COVER_ROWS, _Screen, _status, inspect_image
 
 
 class VisualTests(unittest.TestCase):
@@ -70,6 +70,20 @@ class VisualTests(unittest.TestCase):
     def test_ready_cover_has_pixel_target(self):
         result = self.inspect(self.fixture())
         self.assertEqual(result, {"kind": "cover-home", "issues": [], "settings_xy": [246, 642]})
+
+    def test_cover_settings_needs_both_dark_groups_at_cover_positions(self):
+        def status(*locations):
+            image = Image.new("RGB", (400, 940), (243, 243, 248))
+            draw = ImageDraw.Draw(image)
+            for x in locations:
+                draw.rectangle((x - 4, 20, x + 4, 29), fill="black")
+            return _status(_Screen(image), cover=True, settings=True)
+
+        self.assertTrue(status(72, 332))
+        self.assertFalse(status(160, 248))
+        self.assertFalse(status(72))
+        self.assertFalse(status(332))
+        self.assertFalse(status())
 
     def test_blank_widget_missing_icon_and_weak_status_block_tap(self):
         result = self.inspect(self.fixture(calendar=False, status=False, empty_slot=(3, 0)))

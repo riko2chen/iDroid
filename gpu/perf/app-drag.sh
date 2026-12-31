@@ -147,7 +147,7 @@ drag() {
         swipe "$1" "$2"
         return
     fi
-    # A 45-entry ring lasts 375 ms at 120 Hz. Leave time for dumpsys,
+    # For example, 45 usable entries last 375 ms at 120 Hz. Leave time for dumpsys,
     # the focus check between gestures and the input command itself.
     swipe "$1" "$2" &
     pid=$!
