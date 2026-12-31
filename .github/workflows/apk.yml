@@ -82,8 +82,18 @@ jobs:
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           scripts/gpu-sources.sh reims-vgpu
+          # The daemon's pinned ArchiveKit 1.0.0 package fetches an XCFramework
+          # from release assets separately from its git checkout. Stage SwiftPM's
+          # artifact cache on Linux too. Xcode still checks the package manifest.
+          url=https://github.com/Lakr233/libarchive.xcframework/releases/download/upstream.27cbc7827172.2/libarchive.xcframework.zip
+          sha=573fa72ca53f0e623e1f26e3993a22a075b5dba91733ea8aaaa370b52d93537c
+          cache=build/daemon-swiftpm/artifacts
+          mkdir -p "$cache"
+          archive="$cache/${url//[^a-zA-Z0-9]/_}"
+          curl --fail --location --retry 3 --max-time 60 --output "$archive" "$url"
+          echo "$sha  $archive" | sha256sum --check
           git archive -o mac.tar HEAD
-          tar --exclude=.git -rf mac.tar work/src/reims-vgpu
+          tar --exclude=.git -rf mac.tar work/src/reims-vgpu build/daemon-swiftpm
       - uses: actions/upload-artifact@v7
         if: steps.kept.outputs.cache-hit != 'true'
         with:
@@ -129,7 +139,7 @@ jobs:
           scripts/build-dns.sh
           scripts/build-location.sh
           scripts/build-hooks.sh
-          scripts/build-daemon.sh
+          IDROID_DAEMON_PACKAGE_CACHE="$PWD/build/daemon-swiftpm" scripts/build-daemon.sh
       - name: CarPlay display encoder tests
         run: source-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/scripts/test-ftvc.sh
       - name: Metal bundles

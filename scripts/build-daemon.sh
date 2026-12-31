@@ -15,9 +15,17 @@ ENTITLEMENTS="guest/daemon/Configuration/VPhoneDaemon.entitlements"
 OUT="build/guest-daemon"
 mkdir -p "$OUT"
 
+# The self-hosted runner receives a per-run SwiftPM cache alongside the sources.
+# Ordinary builds continue to use Xcode's default cache and resolution settings.
+set --
+if [ -n "${IDROID_DAEMON_PACKAGE_CACHE:-}" ]; then
+  set -- -packageCachePath "$IDROID_DAEMON_PACKAGE_CACHE" \
+    -onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates
+fi
+
 # Build iOS/iPadOS binary. arm64 only: of a fat file ikernel runs the first arm64 slice for an
 # iOS guest (read_macho_header in kernel/loader.cpp), so an arm64e one would never run.
-xcodebuild \
+xcodebuild "$@" \
   -project "$PROJECT" \
   -scheme idroid-daemon \
   -configuration "$CONFIGURATION" \
@@ -43,7 +51,7 @@ if ! grep -q 'arm64-tvos' "$TVOS_FRAMEWORKS/IOKit.framework/IOKit.tbd" || \
   exit 1
 fi
 
-xcodebuild \
+xcodebuild "$@" \
   -project "$PROJECT" \
   -scheme idroid-daemon \
   -configuration "$CONFIGURATION" \
