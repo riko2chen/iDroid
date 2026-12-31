@@ -36,9 +36,68 @@
 }
 @end
 
+// Settings can pass through a landscape scene while unfolding. UIKit hides the
+// status bar there. The final portrait size can arrive without another size
+// class change, leaving the bar hidden above an already restored safe area.
+static void restoreBookStatus(UIWindow *window, NSUInteger attempts) {
+  if (!window.isKeyWindow || window.hidden || !attempts) return;
+  CGSize size = window.bounds.size;
+  UIWindowScene *scene = window.windowScene;
+  if (size.height > size.width && size.width * 1.5 > size.height &&
+      window.safeAreaInsets.top > 0 && scene.activationState == UISceneActivationStateForegroundActive &&
+      scene.statusBarManager.statusBarHidden) {
+    UIViewController *root = window.rootViewController;
+    UIViewController *owner = root;
+    for (NSUInteger depth = 0; depth < 10; ++depth) {
+      if (!owner || owner.presentedViewController) return;
+      UIViewController *child = owner.childViewControllerForStatusBarHidden;
+      if (!child) {
+        if (!owner.prefersStatusBarHidden) {
+          [owner setNeedsStatusBarAppearanceUpdate];
+          if (owner != root) [root setNeedsStatusBarAppearanceUpdate];
+        }
+        return;
+      }
+      owner = child;
+    }
+    return;
+  }
+
+  // Only follow a transition for a bounded time. An inactive window must
+  // not be kept alive by the pending check.
+  __weak UIWindow *weakWindow = window;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 10), dispatch_get_main_queue(), ^{
+    restoreBookStatus(weakWindow, attempts - 1);
+  });
+}
+
+static void observeBookStatus(void) {
+  NSHashTable<UIWindow *> *seen = [NSHashTable weakObjectsHashTable];
+  void (^observe)(UIWindow *) = ^(UIWindow *window) {
+    if (![window isKindOfClass:UIWindow.class] || [seen containsObject:window]) return;
+    [seen addObject:window];
+    [window registerForTraitChanges:@[UITraitHorizontalSizeClass.class, UITraitVerticalSizeClass.class]
+                        withHandler:^(id<UITraitEnvironment> environment, UITraitCollection *previous) {
+      UIWindow *changed = (UIWindow *)environment;
+      CGSize size = changed.bounds.size;
+      if (size.width >= size.height || changed.safeAreaInsets.top <= 0) restoreBookStatus(changed, 20);
+    }];
+  };
+  NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+  [center addObserverForName:UIWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue
+                  usingBlock:^(NSNotification *note) {
+    observe(note.object);
+  }];
+  [center addObserverForName:UISceneDidActivateNotification object:nil queue:NSOperationQueue.mainQueue
+                  usingBlock:^(NSNotification *note) {
+    if ([note.object isKindOfClass:UIWindowScene.class]) observe(((UIWindowScene *)note.object).keyWindow);
+  }];
+}
+
 __attribute__((constructor)) static void settingsRefresh(void) {
   if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.Preferences"]) return;
   dispatch_async(dispatch_get_main_queue(), ^{
+    observeBookStatus();
     IDroidSettingsRefresh *refresh = [IDroidSettingsRefresh new];
     CFRunLoopObserverRef observer = CFRunLoopObserverCreateWithHandler(NULL,
         kCFRunLoopEntry | kCFRunLoopExit, true, 0, ^(CFRunLoopObserverRef token, CFRunLoopActivity action) {
