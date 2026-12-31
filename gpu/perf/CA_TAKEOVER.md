@@ -109,3 +109,83 @@ the observed busy time leaves 8.416 ms under a fixed workload. This is
 already beyond a 120 Hz interval. Investigate the first composition and
 intermediates alongside any reload optimization. The smaller cover GPU
 time also warrants a separate look at producer and display cadence.
+
+## Backboardd capture and replay · 2026-12-31 UTC
+
+The new diagnostic build observes Reims' command buffer at two boundaries.
+It reads the guest Metal descriptor before `beginRenderPass` and records
+selected operations immediately before append. Its first draw timestamp
+precedes encoding that draw to the wire. Backboardd composites clients
+other than SpringBoard. The operator verifies Home at both ends of the
+gesture plan. The selection is by process and canvas dimensions, with no
+claim of per-layer ownership, absolute first work in a frame, or a
+decoded CA transaction.
+
+* The ordinary bundle builds with no observer calls. For the lab build
+  run `scripts/build-gpu.sh ca-lab` after preparing the normal GPU and
+  installer builds. Package with `IDROID_CA_LAB=1 scripts/build-apk.sh`.
+  For an additional SpringBoard callback probe, also set
+  `IDROID_CA_HOME=1` when packaging. This compiles a temporary status
+  bar dylib into the lab APK assets. Save a copy of the normal APK
+  independently and reinstall it after testing. Profile cleanup restores
+  launch flags only.
+* In a Duo trial, use `--profile tasks` with the first lab APK or
+  `--profile tasks-home` with the second. The latter also enables the
+  XR10 area shadow measurement. Both profiles are excluded from policy
+  comparisons. The collector arms private files just around the gesture
+  sequence, refuses preexisting files and removes its scratch files.
+  Keep every recording, screenshot and trace local in ignored build/.
+* CATASK2 contains the command buffer and resource names, main attachment
+  state, two auxiliary descriptors, thread ID, clock, draw order, binding
+  offsets, viewport and scissors. Unhandled payloads retain the opcode
+  alone. No mapped texture content, index data, shader binaries, vertex
+  bytes, application text or guest addresses are serialized. The file
+  limit is 32 MiB per Metal stream. CATASK1 was limited to 16 MiB. A pass
+  over 8,192 words is omitted. Serial discontinuities invalidate timing
+  joins across them. A capped file is a censored prefix.
+* The Android sampler is optional. Build `ca_lab/task_cpu.c` with the
+  Android NDK arm64 clang at API 29 and set `IDROID_CA_SCHED_HELPER` to
+  that executable when invoking the trial. The helper runs as the app,
+  samples only the two selected processes and exits after 30 seconds.
+  Its cost is measurable. Discard comparisons with uninstrumented trials.
+* `hl_producer.py EPISODE...` joins unique consecutive drawn swap IDs
+  to measured presentation gaps. `hl_scopes.py EPISODE...` adds native
+  scopes, optional CPU samples and optional SpringBoard spans. The
+  latter cover main-thread calls lasting at least 100 µs. A call can
+  enclose another one. Use interval unions within each family and never
+  add per-family medians. A swipe bracket measures shell-command time.
+  It does not establish touch arrival or input-to-photon latency.
+
+### What the Vulkan path verifies
+
+Run the following at the repository root on a Mac with the lab environment
+configured. Use only an authorized, idle USB device and a trusted driver
+directory from its iDroid build. The replay does not acquire a surface.
+
+```sh
+lab=gpu/perf/ca_lab
+"$lab/run-mac.sh" 345
+"$lab/build-android.sh" build/ca-android
+python3 "$lab/tasks.py" "$inner" "$cover"
+python3 "$lab/replay_clips.py" build/hl-vulkan-lab "$inner" "$cover" --seed 7853
+python3 "$lab/replay_clips.py" build/ca-android "$inner" "$cover" --seed 7853 \
+  --usb "$ANDROID_SERIAL" --turnip build/gpu/driver --rounds 6
+```
+
+Here `inner` and `cover` are private metal-tasks.bin files. The Android
+reader checks the driver ID and fails if the shim fell back to another
+driver. The input exported to the offscreen executable contains only
+ordered clip rectangles and dimensions. Every set bit identifies one
+draw that *may* cover that pixel, retaining duplicates and painter order.
+A separate CPU row painter checks every bit in every 32-draw plane after
+GPU completion. The test poisons the output before each dispatch. The
+compact variant expands the actual GPU table through the axis indices
+during verification. The verifier and readback are outside GPU timings.
+
+A rectangle alone cannot tell whether a fragment was generated or
+discarded, what it sampled, which color attachments it changed, or
+whether a subsequent effect depends on it. No production work is
+removed by this test. Transformed vertex footprints, texture versions,
+blend and sampler state and reference colors for both XR10 planes are
+still needed before a real frame can be admitted. Unsupported command
+sequences stay on the original rendering path.

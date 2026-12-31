@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One exclusive USB device, local evidence only. No changes to Android settings."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import os
@@ -145,6 +145,79 @@ def _file(log):
     return FILES + log + '.log'
 
 
+@contextmanager
+def sample_cpu(directory):
+    helper = os.getenv('IDROID_CA_SCHED_HELPER')
+    if not helper or b'IDROID_CA_TASKS=1' not in (read_config('ikernel.args') or b'').splitlines():
+        yield
+        return
+    uid = shell(RUN + 'id -u')
+    rows = shell("ps -A -o UID,PID,CMD | grep -E '(SpringBoard|backboardd)$'").splitlines()
+    ids = []
+    for cmd in ['SpringBoard', 'backboardd']:
+        pids = [parts[1] for row in rows if len(parts := row.split()) == 3 and
+                parts[0] == uid and parts[2] == cmd and parts[1].isdigit()]
+        if len(pids) != 1:
+            raise RuntimeError('ambiguous or absent guest process ' + cmd)
+        ids += pids
+    scratch = shell(RUN + 'mktemp -d files/ca-hl.XXXXXXXX')
+    if not re.fullmatch(r'files/ca-hl\.[A-Za-z0-9]{8}', scratch):
+        raise RuntimeError('unexpected app scratch path')
+    dest = scratch + '/sample'
+    try:
+        run('adb', 'shell', '-T', RUN + 'sh -c ' + shlex.quote(f'cat > {dest} && chmod 700 {dest}'),
+            input=Path(helper).read_bytes())
+        digest = sha(helper)
+        if shell(RUN + 'sha256sum ' + dest).split()[0] != digest:
+            raise RuntimeError('CPU sampler upload failed')
+        (directory/'sched-pids').write_text(' '.join(ids + [digest]))
+        with (directory/'sched.log').open('wb') as out, subprocess.Popen(
+                ['adb', 'exec-out', 'run-as', PKG, dest, *ids], stdout=out) as proc:
+            try:
+                yield
+            finally:
+                if proc.wait(timeout=37):
+                    raise RuntimeError('CPU sampler failed')
+        if not (directory/'sched.log').stat().st_size:
+            raise RuntimeError('empty CPU samples')
+    finally:
+        shell(RUN + 'rm -rf ' + scratch)
+
+
+@contextmanager
+def capture_tasks(directory, inner):
+    if b'IDROID_CA_TASKS=1' not in (read_config('ikernel.args') or b'').splitlines():
+        yield
+        return
+    panel = 'inner' if inner else 'cover'
+    with ExitStack() as stack:
+        stack.enter_context(_capture_file(directory/'metal-tasks.bin', panel))
+        stack.enter_context(_capture_file(directory/'metal-cpu.bin', 'cpu'))
+        if b'IDROID_CA_HOME=1' in (read_config('gpu-host.args') or b'').splitlines():
+            stack.enter_context(_capture_file(directory/'home-time.bin', 'home'))
+        yield
+
+
+@contextmanager
+def _capture_file(destination, suffix):
+    path = FILES + 'root/private/var/tmp/idroid-ca-' + suffix + '.bin'
+    # Never overwrite an earlier recording. The observer only appends while
+    # this regular file exists. Move it out of reach before reading.
+    saved = path + '.saved'
+    shell(RUN + 'sh -c ' + shlex.quote(f'umask 077; set -C; test ! -e {saved} && test ! -e {path} && : > {path}'))
+    try:
+        yield
+    finally:
+        shell(RUN + f'mv {path} {saved}')
+        try:
+            data = run('adb', 'exec-out', 'run-as', PKG, 'cat', saved)
+            destination.write_bytes(data)
+            if not data:
+                raise RuntimeError('empty diagnostic capture ' + destination.name)
+        finally:
+            shell(RUN + 'unlink ' + saved)
+
+
 def drag(directory, inner, plan, vertical=False):
     foreground()
     tag = 'duo-inner' if inner else 'duo-cover-gpu'
@@ -157,7 +230,8 @@ def drag(directory, inner, plan, vertical=False):
                IDROID_DRAG_PLAN=plan, IDROID_DRAG_CLOCK=CLOCK,
                IDROID_DRAG_AXIS='vertical' if vertical else 'horizontal')
     sf = directory / 'present.log'
-    sf.write_bytes(run('bash', str(HERE / 'app-drag.sh'), tag, '850', env=env))
+    with sample_cpu(directory), capture_tasks(directory, inner):
+        sf.write_bytes(run('bash', str(HERE / 'app-drag.sh'), tag, '850', env=env))
     time.sleep(.3)
     foreground()
     if pid != shell('pidof ' + PKG) or shell('cmd device_state print-state') != mode:

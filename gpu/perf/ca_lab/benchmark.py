@@ -43,6 +43,20 @@ def checked(lines, seed, build, android):
     return lines[0], rows
 
 
+def driver_identity(lines, require_turnip):
+    found = [line for line in lines if line.startswith("vulkan-driver ")]
+    if len(found) > 1:
+        raise ValueError("multiple Vulkan driver identities")
+    driver = None
+    if found:
+        _, driver_id, version, description = found[0].split(maxsplit=3)
+        driver = (int(driver_id), int(version), description)
+    # VkDriverId::VK_DRIVER_ID_MESA_TURNIP from vulkan_core.h.
+    if require_turnip and (driver is None or driver[0] != 18):
+        raise ValueError("replay did not report Mesa Turnip")
+    return driver
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
@@ -51,25 +65,36 @@ def main():
     parser.add_argument("seeds", nargs="+", type=int)
     parser.add_argument("--rounds", type=int, default=6)
     parser.add_argument("--usb", metavar="SERIAL", help="run trusted Android builds via USB ADB")
+    parser.add_argument("--turnip", type=Path, metavar="DRIVER_DIR",
+                        help="use iDroid's packaged Turnip and shim on both USB arms")
     args = parser.parse_args()
     if args.rounds < 2 or args.rounds % 2 or len(set(args.seeds)) != len(args.seeds):
         parser.error("use a positive even number of rounds and distinct seeds")
+    if args.turnip and not args.usb:
+        parser.error("--turnip requires --usb")
     if args.usb:
         import usb_replay
-        with usb_replay.target(args.usb) as run:
-            benchmark(args, run)
+        driver_files = tuple(args.turnip / name for name in usb_replay.TURNIP_FILES) if args.turnip else ()
+        for path in driver_files:
+            if not path.is_file():
+                parser.error(f"missing packaged Turnip component: {path}")
+        with usb_replay.target(args.usb, driver_files) as run:
+            benchmark(args, run, driver_files)
     else:
         benchmark(args, replay)
 
 
-def benchmark(args, run):
+def benchmark(args, run, driver_files=()):
     arms = [("reference", args.reference), ("candidate", args.candidate)]
     fingerprints = {arm: {f: digest(build / f) for f in ("compare", "tile.spv")}
                     for arm, build in arms}
     fingerprints["recordings"] = {s: digest(args.recordings / f"ca-duo-{s}.bin")
                                   for s in args.seeds}
+    if driver_files:
+        fingerprints["turnip"] = {path.name: digest(path) for path in driver_files}
     records = []
     devices = set()
+    drivers = set()
     for index in range(args.rounds):
         for seed in args.seeds:
             recording = args.recordings / f"ca-duo-{seed}.bin"
@@ -77,7 +102,10 @@ def benchmark(args, run):
                 lines, thermal = run(build, recording, seed)
                 device, rows = checked(lines, seed, build, bool(args.usb))
                 devices.add(device)
-                if len(devices) != 1:
+                driver = driver_identity(lines, bool(driver_files))
+                if driver:
+                    drivers.add(driver)
+                if len(devices) != 1 or len(drivers) > 1:
                     raise ValueError("Vulkan device changed between replays")
                 for _, frame, valid, tiles, plan, submit, *gpu in rows:
                     records.append(dict(arm=arm, round=index, seed=seed, frame=frame,
@@ -101,8 +129,11 @@ def benchmark(args, run):
                 times = [r["gpu_ns"] / 1000 for r in active]
                 summary[arm][phase].update(gpu_p50_us=median(times),
                                            gpu_p95_us=quantiles(times, n=20, method="inclusive")[18])
-    print(json.dumps(dict(device=devices.pop(), sha256=fingerprints,
-                          summary=summary, records=records)))
+    result = dict(device=devices.pop(), sha256=fingerprints, summary=summary, records=records)
+    if drivers:
+        driver_id, version, description = drivers.pop()
+        result["driver"] = dict(id=driver_id, version=version, description=description)
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

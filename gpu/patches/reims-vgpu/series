@@ -69,3 +69,5 @@ graphics-allow-partial-memory_map-without-capping-ho.patch
 RtSwapchain-enable-mutable-sRGB-drawable-views-when-.patch
 pool-compact-Shared-headroom-on-low-RAM-Android.patch
 cmdbuf-intersect-each-draw-scissor-with-the-active-v.patch
+bundle-allow-diagnostic-builds-to-observe-pass-descr.patch
+bundle-expose-optional-scope-timings-for-queue-slots.patch

@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build the offscreen reader. It never links to the iDroid APK.
+# Build the offscreen reader. It loads the selected Android Vulkan loader at runtime.
 set -euo pipefail
 src=$(cd "$(dirname "$0")" && pwd)
 out=${1:?expected output directory}
@@ -13,7 +13,8 @@ case "$(uname -s)" in
 esac
 mkdir -p "$out"
 "$ndk/shader-tools/$host/glslc" "$src/tile.comp" -o "$out/tile.spv"
+"$ndk/shader-tools/$host/glslc" "$src/clips.comp" -o "$out/clips.spv"
 "$ndk/toolchains/llvm/prebuilt/$host/bin/aarch64-linux-android29-clang++" \
     -std=c++20 -O3 -Wall -Wextra -Werror -Wno-missing-field-initializers \
     -static-libstdc++ -DLAB_ANDROID "$src/compare.cpp" "$src/recording.cpp" \
-    -lvulkan -o "$out/compare"
+    -ldl -o "$out/compare"

@@ -197,7 +197,7 @@ def main():
         patch = dev.run('git', 'diff', 'HEAD', '--', *paths, cwd=ROOT)
         for item in dev.run('git', 'ls-files', '-z', '--others', '--exclude-standard', '--',
                             *paths, cwd=ROOT).decode().split('\0'):
-            if item and Path(item).suffix in ('.py', '.sh', '.h', '.cpp', '.rs', '.m', '.patch', '.java'):
+            if item and Path(item).suffix in ('.py', '.sh', '.h', '.cpp', '.c', '.comp', '.rs', '.m', '.mm', '.patch', '.java'):
                 diff = subprocess.run(['git', 'diff', '--no-index', '--', '/dev/null', item],
                                       stdout=subprocess.PIPE, cwd=ROOT)
                 if diff.returncode not in (0, 1):

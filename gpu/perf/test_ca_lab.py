@@ -34,3 +34,16 @@ class Replay(unittest.TestCase):
                 changed = lines.copy()
                 changed[i] = row
                 benchmark.checked(changed, 9, 'test', True)
+
+    def test_turnip_requires_mesa_driver_id(self):
+        lines = sample(True)
+        turnip = 'vulkan-driver 18 123 turnip Mesa test'
+        vendor = 'vulkan-driver 8 456 Qualcomm proprietary'
+        self.assertEqual(benchmark.driver_identity([*lines, turnip], True),
+                         (18, 123, 'turnip Mesa test'))
+        self.assertEqual(benchmark.driver_identity([*lines, vendor], False),
+                         (8, 456, 'Qualcomm proprietary'))
+        self.assertIsNone(benchmark.driver_identity(lines, False))
+        for markers in [[], [vendor], [vendor, turnip]]:
+            with self.subTest(markers=markers), self.assertRaises(ValueError):
+                benchmark.driver_identity([*lines, *markers], True)

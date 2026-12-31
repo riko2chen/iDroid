@@ -23,6 +23,7 @@ adb shell -T sh -s "${1:-home}" "${2:-850}" "$clock" "$axis" "$plan" <<'ANDROID'
 BEGIN { strict = ENVIRON["IDROID_REQUIRE_HISTORY"] == "1" }
 $1 == "input_start" { begin = $2; print; next }
 $1 == "input_end" { print; next }
+$1 == "swipe_begin" || $1 == "swipe_end" { print; next }
 $1 == "cover" { cover = 1; next }
 # SurfaceFlinger keeps a short rolling history. Only count new presentations.
 $1 == "battery" { printf "Battery temperature %.1f C\n", $2 / 10 }
@@ -134,11 +135,13 @@ duration=$2
 clock=$3
 axis=$4
 swipe() {
+    if [ "$clock" != none ]; then echo swipe_begin "$("$clock")"; fi
     if [ "$axis" = vertical ]; then
         input swipe "$y" "$1" "$y" "$2" "$duration"
     else
         input swipe "$1" "$y" "$2" "$y" "$duration"
     fi
+    if [ "$clock" != none ]; then echo swipe_end "$("$clock")"; fi
 }
 drag() {
     dumpsys window | grep mCurrentFocus | grep -qE 'dev[.]idroid[.]panel/(dev[.]idroid[.]panel)?[.]MainActivity' ||

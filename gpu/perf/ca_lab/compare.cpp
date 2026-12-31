@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Offscreen Vulkan experiment. Never acquires an Android surface.
 #include "scene.h"
+#include "clips.h"
 #include <vulkan/vulkan.h>
 
 #include <fstream>
@@ -8,9 +9,13 @@
 #include <iostream>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 
 #if defined(LAB_QUARTZCORE) || defined(LAB_ANDROID)
 #include "recording.h"
+#endif
+#ifdef LAB_ANDROID
+#include "vulkan_android.h"
 #endif
 
 namespace {
@@ -128,7 +133,9 @@ int main(int argc, char** argv) try {
 #ifdef LAB_QUARTZCORE
   check(argc == 3 || argc == 4);
 #elif defined(LAB_ANDROID)
-  check(argc == 4);
+  const char* turnip = argc == 6 && std::string_view(argv[4]) == "--turnip" ? argv[5] : nullptr;
+  if (argc != 4 && (!turnip || !*turnip))
+    throw std::runtime_error("usage: compare SHADER SEED RECORDING [--turnip DRIVER_DIR]");
 #else
   check(argc == 3);
 #endif
@@ -140,7 +147,29 @@ int main(int argc, char** argv) try {
 
   VkInstance instance;
   VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+#ifdef LAB_ANDROID
+  auto vkGetInstanceProcAddr = open_android_vulkan(turnip);
+  auto vkCreateInstance = load_vk<PFN_vkCreateInstance>(vkGetInstanceProcAddr, nullptr, "vkCreateInstance");
+  auto enumerateVersion = reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+      vkGetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+  VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app.apiVersion = VK_API_VERSION_1_0;
+  if (enumerateVersion) vk(enumerateVersion(&app.apiVersion));
+  app.apiVersion = std::min(app.apiVersion, VK_API_VERSION_1_2);
+  ci.pApplicationInfo = &app;
+#endif
   vk(vkCreateInstance(&ci, nullptr, &instance));
+#ifdef LAB_ANDROID
+#define INSTANCE_FN(name) const auto name = load_vk<PFN_##name>(vkGetInstanceProcAddr, instance, #name)
+  INSTANCE_FN(vkDestroyInstance);
+  INSTANCE_FN(vkEnumeratePhysicalDevices);
+  INSTANCE_FN(vkGetPhysicalDeviceProperties);
+  INSTANCE_FN(vkGetPhysicalDeviceQueueFamilyProperties);
+  INSTANCE_FN(vkGetPhysicalDeviceMemoryProperties);
+  INSTANCE_FN(vkGetDeviceProcAddr);
+  INSTANCE_FN(vkCreateDevice);
+#undef INSTANCE_FN
+#endif
   uint32_t count = 0;
   vk(vkEnumeratePhysicalDevices(instance, &count, nullptr));
   check(count > 0);
@@ -150,6 +179,22 @@ int main(int argc, char** argv) try {
   VkPhysicalDeviceProperties properties;
   vkGetPhysicalDeviceProperties(physical, &properties);
   std::cout << properties.deviceName << '\n';
+#ifdef LAB_ANDROID
+  VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+  if (app.apiVersion >= VK_API_VERSION_1_1 && properties.apiVersion >= VK_API_VERSION_1_2) {
+    auto getProperties2 = load_vk<PFN_vkGetPhysicalDeviceProperties2>(
+        vkGetInstanceProcAddr, instance, "vkGetPhysicalDeviceProperties2");
+    VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+    getProperties2(physical, &properties2);
+  }
+  // The shim can fall back to the vendor HAL even when its own load succeeds.
+  if (turnip && driver.driverID != VK_DRIVER_ID_MESA_TURNIP)
+    throw std::runtime_error("expected Mesa Turnip, got Vulkan driver ID " +
+                             std::to_string(driver.driverID) + " on " + properties.deviceName);
+  if (driver.driverID)
+    std::cout << "vulkan-driver " << driver.driverID << ' ' << properties.driverVersion << ' '
+              << driver.driverName << ' ' << driver.driverInfo << '\n';
+#endif
   vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
   std::vector<VkQueueFamilyProperties> families(count);
   vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, families.data());
@@ -161,11 +206,56 @@ int main(int argc, char** argv) try {
   VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, nullptr, 0, 1, &qi};
   VkDevice device;
   vk(vkCreateDevice(physical, &di, nullptr, &device));
+#ifdef LAB_ANDROID
+#define DEVICE_FN(name) const auto name = load_vk<PFN_##name>(vkGetDeviceProcAddr, device, #name)
+  DEVICE_FN(vkAllocateCommandBuffers);
+  DEVICE_FN(vkAllocateDescriptorSets);
+  DEVICE_FN(vkAllocateMemory);
+  DEVICE_FN(vkBeginCommandBuffer);
+  DEVICE_FN(vkBindBufferMemory);
+  DEVICE_FN(vkCmdBindDescriptorSets);
+  DEVICE_FN(vkCmdBindPipeline);
+  DEVICE_FN(vkCmdDispatch);
+  DEVICE_FN(vkCmdPipelineBarrier);
+  DEVICE_FN(vkCmdResetQueryPool);
+  DEVICE_FN(vkCmdWriteTimestamp);
+  DEVICE_FN(vkCreateBuffer);
+  DEVICE_FN(vkCreateCommandPool);
+  DEVICE_FN(vkCreateComputePipelines);
+  DEVICE_FN(vkCreateDescriptorPool);
+  DEVICE_FN(vkCreateDescriptorSetLayout);
+  DEVICE_FN(vkCreatePipelineLayout);
+  DEVICE_FN(vkCreateQueryPool);
+  DEVICE_FN(vkCreateShaderModule);
+  DEVICE_FN(vkDestroyBuffer);
+  DEVICE_FN(vkDestroyCommandPool);
+  DEVICE_FN(vkDestroyDescriptorPool);
+  DEVICE_FN(vkDestroyDescriptorSetLayout);
+  DEVICE_FN(vkDestroyDevice);
+  DEVICE_FN(vkDestroyPipeline);
+  DEVICE_FN(vkDestroyPipelineLayout);
+  DEVICE_FN(vkDestroyQueryPool);
+  DEVICE_FN(vkDestroyShaderModule);
+  DEVICE_FN(vkEndCommandBuffer);
+  DEVICE_FN(vkFreeMemory);
+  DEVICE_FN(vkGetBufferMemoryRequirements);
+  DEVICE_FN(vkGetDeviceQueue);
+  DEVICE_FN(vkGetQueryPoolResults);
+  DEVICE_FN(vkMapMemory);
+  DEVICE_FN(vkQueueSubmit);
+  DEVICE_FN(vkQueueWaitIdle);
+  DEVICE_FN(vkUnmapMemory);
+  DEVICE_FN(vkUpdateDescriptorSets);
+#undef DEVICE_FN
+#endif
   VkQueue queue;
   vkGetDeviceQueue(device, family, 0, &queue);
 
+  bool clips = argc >= 4 && std::string_view(argv[2]) == "clips";
+  VkDeviceSize storage = clips ? clipBytes : sizeof(Scene);
+  check(storage <= properties.limits.maxStorageBufferRange);
   VkBuffer buffer;
-  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, sizeof(Scene),
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, storage,
                         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_SHARING_MODE_EXCLUSIVE};
   vk(vkCreateBuffer(device, &bi, nullptr, &buffer));
   VkMemoryRequirements req;
@@ -182,8 +272,8 @@ int main(int argc, char** argv) try {
   vk(vkAllocateMemory(device, &ma, nullptr, &memory));
   vk(vkBindBufferMemory(device, buffer, memory, 0));
   void* mapped;
-  vk(vkMapMemory(device, memory, 0, sizeof(Scene), 0, &mapped));
-  Scene& scene = *new (mapped) Scene{};
+  vk(vkMapMemory(device, memory, 0, storage, 0, &mapped));
+
 
   VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
   VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &binding};
@@ -208,7 +298,7 @@ int main(int argc, char** argv) try {
   VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pool, 1, &setLayout};
   VkDescriptorSet set;
   vk(vkAllocateDescriptorSets(device, &ai, &set));
-  VkDescriptorBufferInfo db{buffer, 0, sizeof(Scene)};
+  VkDescriptorBufferInfo db{buffer, 0, storage};
   VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1,
                              VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &db, nullptr};
   vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
@@ -267,12 +357,17 @@ int main(int argc, char** argv) try {
     return 0;
 #endif
   };
-  const unsigned seed = std::stoul(argv[2]);
-  check_occlusion(scene);
-  compare(scene, dispatch, seed);
+  if (clips) {
+    compareClips(mapped, dispatch, argv[3]);
+  } else {
+    Scene& scene = *new (mapped) Scene{};
+    const unsigned seed = std::stoul(argv[2]);
+    check_occlusion(scene);
+    compare(scene, dispatch, seed);
 #if defined(LAB_QUARTZCORE) || defined(LAB_ANDROID)
-  compare_ca(scene, dispatch, seed, argc == 4 ? argv[3] : nullptr);
+    compare_ca(scene, dispatch, seed, argc >= 4 ? argv[3] : nullptr);
 #endif
+  }
 #ifdef LAB_ANDROID
   vkDestroyQueryPool(device, poolTime, nullptr);
 #endif

@@ -1,0 +1,26 @@
+#version 450
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One bit per original draw, one plane per 32 draws. A set bit means the
+// scissor allows this pixel. It does not prove primitive coverage or opacity.
+layout(local_size_x=16, local_size_y=8) in;
+layout(std430,binding=0) buffer Work {
+    uint width, height, count, axes;
+    uvec4 bounds[32];
+    uint xmask[2048], ymask[2048], pixels[];
+};
+void main() {
+    uint stride = (width+15)/16;
+    uint x = gl_WorkGroupID.x % stride * 16 + gl_LocalInvocationID.x;
+    uint y = gl_WorkGroupID.x / stride * 8 + gl_LocalInvocationID.y;
+    if (x >= width || y >= height) return;
+    uint bits = 0;
+    if (axes != 0) {
+        bits = xmask[x] & ymask[y];
+    } else {
+        for (uint i = 0; i < count; ++i) {
+            uvec4 b = bounds[i];
+            if (b.x <= x && x < b.z && b.y <= y && y < b.w) bits |= 1u << i;
+        }
+    }
+    pixels[y*width+x] = bits;
+}

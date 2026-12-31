@@ -7,6 +7,8 @@
 # other programs as native libraries, the one place in a package an app may execute a file
 # from, and iOS's files as assets. Debuggable, so that run-as can put the firmware into its
 # data directory.
+# IDROID_CA_LAB=1 selects the diagnostic Metal bundle. Add
+# IDROID_CA_HOME=1 to time SpringBoard callbacks in that lab build.
 set -e
 cd "$(dirname "$0")/.."
 SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
@@ -43,13 +45,18 @@ STRIP="$(dirname "$CC")/llvm-strip"
 # host, its library and the library's compile helper, programs named as libraries like
 # ikernel, without their debug information; and iOS's side, the Metal bundle, as assets
 # the app puts into the root (app/src/.../Gpu.java).
-if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.bundle ] || [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; }; then
+graphics_bundle=build/gpu/bundle/reims-graphics.bundle
+if [ "${IDROID_CA_LAB:-0}" = 1 ]; then
+  graphics_bundle=build/gpu/ca-lab/reims-graphics.bundle
+  test -f build/gpu/host/bin/gpu-host && test -f "$graphics_bundle/reims-graphics" || { echo "Build scripts/build-gpu.sh ca-lab first" >&2; exit 1; }
+fi
+if [ -f build/gpu/host/bin/gpu-host ] && { [ -d "$graphics_bundle" ] || [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; }; then
   "$STRIP" -o "$O/lib/arm64-v8a/libgpuhost.so" build/gpu/host/bin/gpu-host
   "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu.so" build/gpu/host/lib/libreims_vgpu.so
   "$STRIP" -o "$O/lib/arm64-v8a/libreims_vgpu_compile.so" build/gpu/host/bin/reims-vgpu-compile
-  if [ -d build/gpu/bundle/reims-graphics.bundle ]; then
+  if [ -d "$graphics_bundle" ]; then
     mkdir -p "$O/assets/gpu"
-    cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
+    cp -R "$graphics_bundle" "$O/assets/gpu/"
     # Only the visionOS copy of the Metal client loads this extension.
     MACHO_BIN="$(dirname "$CC")"
     mkdir -p "$O/assets/gpu-vision"
@@ -177,6 +184,17 @@ for daemon in build/guest-daemon/idroid-daemon \
     echo "build-apk.sh: no $daemon"
   fi
 done
+if [ "${IDROID_CA_HOME:-0}" = 1 ]; then
+  test "${IDROID_CA_LAB:-0}" = 1 || exit 1
+  ca_home="$O/assets/daemons/idroid-status-bar.dylib"
+  xcrun -sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -Os -Wall -Werror \
+    -dynamiclib -install_name /usr/libexec/idroid-status-bar.dylib -framework Foundation \
+    -framework UIKit -framework QuartzCore build/guest-installer/duo-home-refresh.o \
+    guest/panel/StatusBar.m guest/panel/HomeLayout.m guest/panel/IconEditing.m \
+    guest/panel/IconKeeping.m guest/panel/DuoLayout.m guest/panel/DuoHomeLayout.m \
+    gpu/perf/ca_lab/home_time.m -o "$ca_home"
+  codesign -f -s - "$ca_home"
+fi
 if [ -f build/guest-daemon/idroid-daemon-tvos ]; then
   mkdir -p "$O/assets/daemons-tv"
   cp build/guest-daemon/idroid-daemon-tvos "$O/assets/daemons-tv/idroid-daemon"

@@ -10,7 +10,7 @@ import hl_device as dev
 
 KERNEL, HOST = 'ikernel.args', 'gpu-host.args'
 PROFILES = ('current', 'baseline', 'clean', 'queue', 'ca', 'ca-trace',
-            'xr-shadow', 'xr', 'uv', 'dependencies', 'batch')
+            'xr-shadow', 'xr', 'uv', 'dependencies', 'batch', 'tasks', 'tasks-home')
 
 
 def profile(name, saved):
@@ -32,9 +32,14 @@ def profile(name, saved):
         extra += ['--only', 'SpringBoard', '--guest-env', 'IDROID_CA_DEMAND_POLICY=1']
         if name == 'ca-trace':
             extra += ['--guest-env', 'IDROID_CA_DEMAND_TRACE=1', '--log', 'trap']
-    trace = {'uv': '63:uv=auto', 'dependencies': '1:deps', 'batch': '8:batch'}.get(name, '1')
+    if name in ('tasks', 'tasks-home'):
+        extra += ['--only', 'backboardd', '--guest-env', 'IDROID_CA_TASKS=1']
+    trace = {'uv': '63:uv=auto', 'dependencies': '1:deps', 'tasks': '1:deps', 'tasks-home': '1:deps',
+             'batch': '8:batch'}.get(name, '1')
     host = ['--env', 'M2V_TRACE_PASSES=' + trace, '--trace-frames']
-    if name.startswith('xr'):
+    if name == 'tasks-home':
+        host += ['--env', 'IDROID_CA_HOME=1']
+    if name.startswith('xr') or name == 'tasks-home':
         host = ['--env', 'M2V_XR10_RENDER_AREA=' + str(int(name == 'xr'))] + host
     return {KERNEL: kernel + ('\n' + '\n'.join(extra) + '\n').encode(),
             HOST: ('\n'.join(host) + '\n').encode()}

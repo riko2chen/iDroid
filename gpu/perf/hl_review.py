@@ -35,7 +35,7 @@ def compare(base, cand):
                 abs(a['battery_c'] - b['battery_c']) > 1):
             problems.append('unmatched thermal state ' + when)
     if any(r['device'].get('profile', 'current') in
-           ['uv', 'dependencies', 'batch', 'ca-trace', 'current'] for r in [base, cand]):
+           ['uv', 'dependencies', 'tasks', 'tasks-home', 'batch', 'ca-trace', 'current'] for r in [base, cand]):
         problems.append('probe or unclassified configuration')
     if any(r['metrics']['gpu'].get('probe') or r['metrics']['gpu'].get('missing') or
            r['metrics']['gpu'].get('invalid') for r in [base, cand]):

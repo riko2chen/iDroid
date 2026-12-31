@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Builds the GPU path's three parts into build/gpu (the sources: scripts/gpu-sources.sh).
-#   scripts/build-gpu.sh [lib] [bundle] [host] [record] [driver | shim]     (default: lib bundle host)
+#   scripts/build-gpu.sh [lib] [bundle | ca-lab] [host] [record] [driver | shim]     (default: lib bundle host)
 #
+#   ca-lab  iOS-only diagnostic bundle under build/gpu/ca-lab, selected by IDROID_CA_LAB=1.
 #   lib     reims-vgpu's host library for Android arm64, laid out as `cargo xtask dist` lays
 #           one out on Linux: build/gpu/dist/lib/libreims_vgpu.so, bin/reims-vgpu-compile (the
 #           shader compile helper the library starts beside its host's executable),
@@ -187,6 +188,10 @@ bundle_shader() {
 build_bundle() {
     local SRC=$RVG/guest/bundle OUT=$GPU_OUT/bundle COMPAT=$REPO/gpu/bundle/compat
     local SDK MIN=${IOS_MIN:-27.0} JOBS=${JOBS:-10} OBJ=$GPU_OUT/bundle/obj
+    if [ "${1:-}" = ca-lab ]; then
+        OUT=$GPU_OUT/ca-lab
+        OBJ=$OUT/obj
+    fi
     SDK=$(xcrun --sdk iphoneos --show-sdk-path)
     mkdir -p "$OBJ"
     local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Wextra -Werror \
@@ -194,6 +199,9 @@ build_bundle() {
     local OBJC="-fobjc-arc -Wno-unguarded-availability-new -Wno-deprecated-declarations \
       -Wno-objc-protocol-method-implementation -include $COMPAT/RgfxIOSPrefix.h \
       -Wno-protocol -Wno-incomplete-implementation -Wno-objc-protocol-property-synthesis"
+    if [ "${1:-}" = ca-lab ]; then
+        COMMON="$COMMON -include $REPO/gpu/perf/ca_lab/task_capture.h"
+    fi
     # Standalone Metal clients have no compiler service. Carry the bundle's own
     # MSL in compiled form when Xcode's optional Metal toolchain is installed.
     if xcrun -sdk iphoneos metal -v >/dev/null 2>&1; then
@@ -235,6 +243,9 @@ build_bundle() {
         running=$((running + 1)); [ "$running" -lt "$JOBS" ] || { wait; running=0; }
     done
     wait
+    if [ "${1:-}" = ca-lab ]; then
+        compile "$REPO/gpu/perf/ca_lab/task_capture.mm" "$OBJC" >> "$OBJ/status.txt"
+    fi
     sort "$OBJ/status.txt" | grep FAIL || true
     echo "compiled: $(grep -c '^ok' "$OBJ/status.txt") ok, $(grep -c '^FAIL' "$OBJ/status.txt" || true) failed (logs in $OBJ)"
     ! grep -q '^FAIL' "$OBJ/status.txt" || exit 1
@@ -256,6 +267,7 @@ build_bundle() {
     : > "$B/wire-version-$WIRE"
     codesign --force --sign - "$B"
     echo "built $B (wire $WIRE)"
+    if [ "${1:-}" = ca-lab ]; then return; fi
     # The watch's: the same objects linked once more and marked as watchOS's. The watchOS SDK
     # has no Metal, IOKit or IOSurface to build against; the watch's firmware has all three
     # under the same names, less two constants of Metal that compat/watch defines.
@@ -518,6 +530,7 @@ for part in "$@"; do
     case "$part" in
         lib) build_lib ;;
         bundle) build_bundle ;;
+        ca-lab) build_bundle ca-lab ;;
         host) build_host ;;
         record) build_record ;;
         driver) build_driver ;;

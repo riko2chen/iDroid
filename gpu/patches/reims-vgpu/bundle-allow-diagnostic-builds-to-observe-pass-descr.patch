@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Thu, 31 Dec 2026 01:59:28 -0800
+Subject: [PATCH] bundle: allow diagnostic builds to observe pass descriptors
+ and encoder operations
+
+Signed-off-by: Riko <symeonchen@gmail.com>
+Upstream-Status: Inappropriate [iDroid diagnostic build hooks only]
+---
+ guest/bundle/src/RgfxCommandObjects.mm |  8 ++++++++
+ guest/bundle/src/RgfxEncoder.hpp       | 12 ++++++++++++
+ 2 files changed, 20 insertions(+)
+
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 501112f45663dda5e428566d1bc79a6bd913048e..041f6832e14ed9b15cad5134ad4e0cbda8b566fd 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -2743,6 +2743,10 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+ 	[self rgfxEndAtSecondEncoder:"renderCommandEncoderWithDescriptor:"];
+ 	MTLRenderPassDescriptor *stores = nil;
+ 	RgfxSeparateDepthStencil *dsStores = nil;
++#ifdef RGFX_OBSERVE_PASS
++	if (_encoder != nullptr)
++		RGFX_OBSERVE_PASS(_encoder, _encoder->observedCommandBuffer(), renderPassDescriptor, false);
++#endif
+ 	RgfxPassTextures textures(renderPassDescriptor);
+ 	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, rotate, stores, dsStores,
+ 	                     textures))
+@@ -2880,6 +2884,10 @@ - (void)rgfxEncodeVideoSession:(uint64_t)session
+ 	[self rgfxEndAtSecondEncoder:"parallelRenderCommandEncoderWithDescriptor:"];
+ 	MTLRenderPassDescriptor *stores = nil;
+ 	RgfxSeparateDepthStencil *dsStores = nil;
++#ifdef RGFX_OBSERVE_PASS
++	if (_encoder != nullptr)
++		RGFX_OBSERVE_PASS(_encoder, _encoder->observedCommandBuffer(), renderPassDescriptor, true);
++#endif
+ 	RgfxPassTextures textures(renderPassDescriptor);
+ 	if (!beginRenderPass(_encoder, self.device, renderPassDescriptor, self, YES, stores, dsStores,
+ 	                     textures))
+diff --git a/guest/bundle/src/RgfxEncoder.hpp b/guest/bundle/src/RgfxEncoder.hpp
+index 3c18ae951fd93c738a8946c6f37105bf82172087..de66178a5543b96018a4dac8aa138c80c0e2fddb 100644
+--- a/guest/bundle/src/RgfxEncoder.hpp
++++ b/guest/bundle/src/RgfxEncoder.hpp
+@@ -186,6 +186,9 @@ struct RgfxRenderTargetSize {
+ /// encoders are used. A segment is its own builder.
+ class RgfxEncoder {
+ public:
++#ifdef RGFX_OBSERVE_PASS
++	RgfxObjId observedCommandBuffer() const { return m_head.cb_obj_id; }
++#endif
+ 	/// A builder that will post to `ring` (a queue's submission ring) a command
+ 	/// buffer `cb_obj_id` on the queue `queue_obj_id`. `ring` outlives the builder.
+ 	/// The message has room for `reserve` bytes before it grows: its queue's guess
+@@ -741,11 +744,17 @@ private:
+ 	// Appends an op with no body (header only, len 8).
+ 	__attribute__((always_inline)) void appendOp(uint16_t tag)
+ 	{
++#ifdef RGFX_OBSERVE_OP
++		RGFX_OBSERVE_OP(this, tag, nullptr, 0);
++#endif
+ 		putHeader(reserve(RGFX_OP_BODY_OFFSET), tag, RGFX_OP_BODY_OFFSET);
+ 	}
+ 	// Appends an op whose body is `n` bytes at `body` (an 8-multiple); len = 8 + n.
+ 	__attribute__((always_inline)) void appendOp(uint16_t tag, const void *body, size_t n)
+ 	{
++#ifdef RGFX_OBSERVE_OP
++		RGFX_OBSERVE_OP(this, tag, body, n);
++#endif
+ 		uint8_t *at = reserve(RGFX_OP_BODY_OFFSET + n);
+ 		putHeader(at, tag, RGFX_OP_BODY_OFFSET + n);
+ 		std::memcpy(at + RGFX_OP_BODY_OFFSET, body, n);
+@@ -760,6 +769,9 @@ private:
+ 	                                                  size_t head_n, const void *elems,
+ 	                                                  uint32_t count, size_t stride)
+ 	{
++#ifdef RGFX_OBSERVE_OP
++		RGFX_OBSERVE_OP(this, tag, nullptr, 0);
++#endif
+ 		const size_t tail = static_cast<size_t>(count) * stride;
+ 		uint8_t *at = reserve(RGFX_OP_BODY_OFFSET + head_n + tail);
+ 		putHeader(at, tag, RGFX_OP_BODY_OFFSET + head_n + tail);

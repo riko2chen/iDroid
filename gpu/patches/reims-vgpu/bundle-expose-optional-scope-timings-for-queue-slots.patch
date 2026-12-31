@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Thu, 31 Dec 2026 02:04:05 -0800
+Subject: [PATCH] bundle: expose optional scope timings for queue slots and
+ commit waits
+
+Signed-off-by: Riko <symeonchen@gmail.com>
+Upstream-Status: Inappropriate [iDroid diagnostic build hooks only]
+---
+ guest/bundle/src/RgfxCommandObjects.mm | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 041f6832e14ed9b15cad5134ad4e0cbda8b566fd..b2030c08e2ec14136a705a02446178c370d7ab1e 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -1374,6 +1374,9 @@ - (dispatch_queue_t)rgfxWriteBackQueue
+ // the device's stop every buffer in flight fails, giving its slot back (RgfxReplyReader::stop).
+ - (void)rgfxTakeSlot
+ {
++#ifdef RGFX_OBSERVE_SCOPE
++	RGFX_OBSERVE_SCOPE(1, [self rgfxObjId]);
++#endif
+ 	if (dispatch_semaphore_wait(_slots, DISPATCH_TIME_NOW) == 0)
+ 		return;
+ 	RgfxReplyReader *reader = self.replyReader;
+@@ -1657,6 +1660,9 @@ - (void)rgfxNotePresents
+ 
+ - (RgfxCmdBuffer *)rgfxCommandBufferRetained:(BOOL)retained
+ {
++#ifdef RGFX_OBSERVE_SCOPE
++	RGFX_OBSERVE_SCOPE(7, [self rgfxObjId]);
++#endif
+ 	// Only completions give a slot back: a queue without a reader (a unit test) takes none.
+ 	bool slotted = self.replyReader != nullptr;
+ 	if (slotted)
+@@ -2966,6 +2972,9 @@ - (void)commitAndHold
+ 
+ - (void)commit
+ {
++#ifdef RGFX_OBSERVE_SCOPE
++	RGFX_OBSERVE_SCOPE(2, [self rgfxObjId]);
++#endif
+ 	// A no-copy buffer's escape note that an act on this thread found gone (RgfxEscapes, a
+ 	// relaxed load) goes before this buffer: the fence pairs with the release store that cleared
+ 	// the buffer's flag after the note was posted on the control ring or held in the serialiser,
+@@ -4101,6 +4110,9 @@ - (void)addScheduledHandler:(__unsafe_unretained MTLCommandBufferHandler)block
+ // commit on (the kext's surface locks, RgfxIOSurface.h).
+ - (BOOL)commitAndWaitUntilSubmitted
+ {
++#ifdef RGFX_OBSERVE_SCOPE
++	RGFX_OBSERVE_SCOPE(3, [self rgfxObjId]);
++#endif
+ 	if (!_committed)
+ 		_waitsSubmitted = YES;
+ 	[self commit];
+@@ -4111,12 +4123,18 @@ - (BOOL)commitAndWaitUntilSubmitted
+ 
+ - (void)rgfxWaitTaken
+ {
++#ifdef RGFX_OBSERVE_SCOPE
++	RGFX_OBSERVE_SCOPE(6, [self rgfxObjId]);
++#endif
+ 	[self rgfxAskScheduled];
+ 	[self rgfxWaitFor:_take reached:&_taken];
+ }
+ 
+ - (void)waitUntilScheduled
+ {
++#ifdef RGFX_OBSERVE_SCOPE
++	RGFX_OBSERVE_SCOPE(4, [self rgfxObjId]);
++#endif
+ 	// Blocks until the buffer is scheduled and its scheduled handlers have run
+ 	// (rgfxReachScheduled), as Metal's does, asking the host for its scheduling first.
+ 	[self rgfxAskScheduled];
+@@ -4161,6 +4179,9 @@ - (void)rgfxPostScheduledAsk
+ 
+ - (void)waitUntilCompleted
+ {
++#ifdef RGFX_OBSERVE_SCOPE
++	RGFX_OBSERVE_SCOPE(5, [self rgfxObjId]);
++#endif
+ 	// Blocks until this buffer's RGFX_EVT_CB_COMPLETE has been delivered: its status
+ 	// flipped and its handlers run, as Metal's does.
+ 	[self rgfxWaitFor:_done reached:nullptr];
