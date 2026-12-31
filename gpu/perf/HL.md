@@ -83,6 +83,7 @@ policy is active. The review tool vetoes unclassified comparisons by default.
 | ca, ca-trace | SpringBoard interaction demand. The trace variant adds verbose guest logging. |
 | xr-shadow, xr | Defer eligible XR10 loads to measure draw bounds or apply proven smaller areas. |
 | dependencies, batch, uv | Probe attachment edges, draw groups or pre-filter coordinates. Exclude from timing claims. |
+| turnip-gmem, turnip-sysmem, turnip-profiled | Compare Turnip placement using the dependency trace. Use the SAFE preset as the control and confirm the loaded driver. |
 
 ## Reading feedback
 
@@ -1021,9 +1022,153 @@ event sequence check passed but reopening from cover Home after two
 Today round trips still rotated the desktop. Revert the kernel and
 host-link changes. This leaves the cause of the rotation open.
 
-The geometry correction remains **opt-in** pending the handoff gate.
-With the regular installer, kernel and GPU prerequisites built on macOS,
-run `IDROID_DUO_TODAY_CLIP=1 scripts/build-apk.sh` to reproduce the
-clean geometry candidate. It can also be combined with the CA lab and
-Home tracing flags. Omit the clip flag and rebuild to use the normal
-guest library. The host layout test compiles both configurations.
+At this checkpoint the geometry correction was **opt-in** pending the handoff gate.
+The checkpoint at b46f3c16 used `IDROID_DUO_TODAY_CLIP=1` to select the
+geometry candidate. The current build and rollback instructions follow.
+
+### Keep both scenes upright during the handoff · 2026-12-31 UTC
+
+On V2436A the fitted cover and book both show a portrait picture.
+The guest mounts differ by a quarter turn. The previous HID report
+copied the active device orientation A to both A0 and A1. During the
+switch SpringBoard can have both Home windows in the foreground.
+
+* In a failing run the inner scene was initially 844×951, interface
+  orientation 1. After closing, both scenes were active at 89.826 s.
+  At 92.629 s the book Home controller and scene both reported 4.
+  Its window and root folder measured 951×844. The coordinate space
+  and status window stayed 844×951. At 93.418 s the book went into
+  the background. On reopening the device returned to 3 but the book
+  retained 4. The window transforms did not account for the rotation.
+* Removing the guest mounting offset and the host correction broke
+  the initial layout. Discard that experiment. Sending A0=1 and A1=3
+  on both sides of the transition kept both Home controllers at 1
+  through two complete cycles with cover Today swipes.
+* Send the shared, settled picture turn in the spare hinge component.
+  Derive A0 from that turn and A1 from the next quarter turn. Keep A,
+  the hinge angle, touch mapping and presentation unchanged. The
+  unaligned and legacy reports have z=0 and retain the original mapping.
+  `python3 tests/host/test_duo_pose.py` exercises the actual report code
+  with both arrival orders, partial open, four turns and the legacy path.
+
+The clipped Today query is built into the normal guest library.
+Rebuild the installer assets before packaging. To isolate it from
+the pose correction, build with `IDROID_DUO_TODAY_CLIP=0 scripts/build-apk.sh`.
+`python3 tests/host/test_duo_home_layout.py` covers both builds.
+
+### The cost of returning from 186×186
+
+Use `dependencies` for pass timings and `uv` for coordinate evidence.
+Run `python3 gpu/perf/duo_uv.py --bridge 186x186 PATH/TO/gpu-host`.
+The JSON lines require adjacent passes, matching canvas resource and
+hazard IDs, explicit stores, a reload and both bound read edges. IDs
+are local to that buffer. Check the per-site descriptor, omitted count
+and interrupts before interpreting the observed coordinate extrema.
+
+In a vertical swipe, the intermediate read both XR10 planes with
+integer x=49…399 and y=483…833, a 351×351 region. Draw 9 of the next
+20-draw reload read the intermediate at normalized u=0.008069…0.991938
+and v=0.008055…0.997321 in [50,399)×[484,834). Two sites were omitted.
+This rules out replacing the entire chain by a pointwise framebuffer
+read. Filtering, address modes, branch coverage and changes to the
+background also prevent declaring the old result valid from the
+coordinates alone. The scissor of this draw cannot bound the other 19.
+
+Six commands per row, alternating 850 ms vertical drags at x=25%,
+y=68%↔30%, Turnip SAFE, USB. Each of the first four rows followed a
+guest restart. The repeat followed six horizontal commands. Values are
+ms per complete swap interval except the queue median in ms. The 186
+column counts time in the following full-size reload, a subset of
+reloads. The trace includes GPU work inside those passes. It cannot
+isolate a load instruction or certify a bandwidth saving.
+
+| Trace profile | Thermal | Swaps | GPU busy | Clear | Reloads | After 186 | Queue P50 | Full gesture FPS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dependencies | 0 | 249 | 20.943 | 2.533 | 11.358 | 5.487 | 14.203 | 33.30 |
+| turnip-gmem | 0 | 254 | 21.942 | 2.433 | 12.384 | 5.209 | 16.272 | 32.96 |
+| turnip-sysmem | 1 | 283 | 20.309 | 5.026 | 8.046 | 4.961 | 24.737 | 39.71 |
+| turnip-profiled | 1 | 264 | 23.027 | 2.842 | 12.782 | 6.334 | 26.894 | 35.09 |
+| turnip-profiled repeat | 0 | 291 | 20.102 | 2.457 | 11.115 | 5.401 | 18.557 | 39.89 |
+
+Keep all three variants diagnostic. GMEM increased cost on passes
+without a scratch color. System memory made the initial clear pass more
+expensive and the queue longer. Profiled placement still exceeded
+budget on repeat. Thermal status and prior work differ. These rows
+cannot establish a sustained FPS gain. Even removing all 5.487 ms
+after 186×186 from the first row would leave over 15 ms of GPU work.
+
+With the adjacent read probe, two more inner vertical recordings at
+`9:uv=auto` yielded 52/103 and 41/80 chains with both sample sites
+verified. Of these 93, 88 had no pass interruptions and five had a
+producer interruption. All 93 consumers omitted two sites. In all 55
+matched draw-5-of-51 cases, integer fetches included x=893…1243 and
+y=186…536. The consumer's scissor was [894,1243)×[187,537) and its
+normalized u and v extrema were about 0.00807…0.99194 and
+0.00806…0.99732. The draw-10-of-13 cases moved with the left column.
+The static coordinates on the right do not establish constant pixels.
+
+To reproduce the timing split, apply the same `--bridge` analysis to a
+`1:deps` recording. Sum `middle_ns` and `reload_ns` separately for buffers
+beginning between the first (inclusive) and last (exclusive) in-window
+swaps and divide by the number of complete intervals. Reject incomplete
+recordings and unknown durations. Rows containing UV probes omit timings
+by returning null. No resource IDs are joined across recordings.
+
+In the 249-interval control, 712 matched intermediates accounted for
+0.177 ms per interval and the following passes for 5.487 ms. The 204
+draw-5-of-51 bindings alone accounted for 0.055 and 2.151 ms respectively.
+The 127 draw-10-of-13 bindings accounted for 0.033 and 0.790 ms.
+Reusing only an intermediate leaves its consumer and the other draws.
+Do not reorder or skip any of them on the strength of this evidence.
+
+### Handoff and presentation checks
+
+V2436A, USB, physically open throughout. Alternate the two real panels
+using temporary Android display states and reset after each run. No
+mechanical tests, continuous animation image diff or thermal soak.
+Turnip, stock arguments with no UV, timing or placement override for
+the following measurements. Count distinct SurfaceFlinger presentations
+during the full recorded duration of each 850 ms command. Do not bridge
+idle gaps between commands. The baseline was recorded at thermal 0.
+The new inner-boot sequence was at 1. These observations describe
+different runs and cannot isolate the effect of the pose change.
+
+| Scene | Commands | Baseline FPS | Current FPS | P95 ms, old → new | Gaps ≥50 ms, old → new |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Book Today reveal | 8 | 24.99 | 61.74 | 83.34 → 27.78 | 82 → 2 |
+| Book Today vertical | 8 | 34.43 | 39.70 | 75.01 → 50.01 | 22 → 17 |
+| Book Today repeat | 6 | 25.10 | 65.19 | 75.01 → 22.23 | 59 → 2 |
+| Cover Today | 4 | 65.29 | 65.15 | 27.77 → 30.54 | 3 → 3 |
+
+A clean cover boot with the same layout and kernel before the GPU
+probe update gave 31.66 FPS for the first four swipes (thermal 1),
+74.58 on repeat (0). First expansion showed Today and the first Home
+grid. Both grids were intact after two Today cycles. Settings retained
+its single and split layouts on switching and returned to Home.
+
+The final APK (d8a61ac3) retained the correct orientation after the
+cover swipes. Keep a failed checkpoint in this run. Two seconds after
+the next Today-to-grids swipe, Home was between both grids and App
+Library. Four expected icon probes failed. At the next inspection
+36 seconds later both grids were complete without intervention. The
+settling duration and cause are unknown. Repeating the same cover
+route at thermal 0 yielded 79.21 FPS and the next two round trips
+between Today and both grids passed the original 2 s check.
+
+The final APK also passed another unfold, a third round trip, an
+App Library visit, both Settings launches, the cover and book
+Settings layouts while the app was active, scrolling, and Home return.
+The first Settings process was cold. Command to first new presentation
+was 430 ms on that attempt and 121 ms on repeat, whose process state
+could not be verified. These include shell overhead. The first new
+buffer need not contain a completed Settings frame. No claim of
+eliminating the launch delay or the observed late Home transition.
+
+Finally, at thermal 0 on the same warm installation, repeat the three
+inner windows above in order. Full-command FPS were 72.41, 42.43 and
+71.07. P95 gaps were 16.67, 52.79 and 16.67 ms. Counts at or over
+50 ms were 2, 20 and 1. The initial state and cache history still differ
+from the old baseline. The book reveal improved consistently. Vertical
+scroll still misses budget and the unchanged settled visibility path
+has no demonstrated GPU fix. Rechecked the installed APK digest, normal
+arguments, cleared display override and both grids at the end.

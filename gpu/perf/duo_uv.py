@@ -159,8 +159,17 @@ def bridge_samples(line, extent):
                            operands=s.operands, bounds=s.coordinates, scissor=d.region,
                            omitted=d.omitted, pipeline=s.pipeline, site=s.site)
 
+        def duration(j):
+            # The UV instrument adds fragment atomics. Never charge it to the
+            # intermediate or its consumer as if this were a timing trace.
+            value = spans[j][2]
+            if value == '?' or any(token in line for token in (' uvdraw=', ' batch=', ' firstdraw=')):
+                return None
+            return int(value)
+
         yield dict(span=i, canvas=before[0][1:], extent=extent, canvas_id=root, middle_id=temp,
                    first_binding=min(outgoing), reload_draws=int(deps[i + 1][1]),
+                   middle_ns=duration(i), reload_ns=duration(i + 1),
                    interrupts=[int(x[1]) for x in spans[i - 1:i + 2]],
                    reads=list(sites(i, root, before[0][1:], incoming)),
                    consumers=list(sites(i + 1, temp, extent, outgoing)))
