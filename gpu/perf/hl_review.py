@@ -88,6 +88,16 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', type=Path)
     parser.add_argument('baseline')
-    parser.add_argument('candidate')
+    parser.add_argument('candidate', nargs='?', help='omit to replay just the baseline trial')
     args = parser.parse_args()
-    print(json.dumps(review(args.root, args.baseline, args.candidate), indent=2))
+    if args.candidate:
+        print(json.dumps(review(args.root, args.baseline, args.candidate), indent=2))
+    else:
+        seen = False
+        with (args.root/'trials.jsonl').open() as log:
+            for row in map(json.loads, log):
+                if row['trial'] == args.baseline:
+                    print(json.dumps(replay(args.root, row), ensure_ascii=False))
+                    seen = True
+        if not seen:
+            parser.error('unknown trial')

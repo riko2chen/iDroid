@@ -51,6 +51,7 @@ trial --trial original --profile baseline --split fixed --seed 345 \
 trial --trial policy --profile queue --split fixed --seed 345 \
     --hypothesis 'Bound waits to the predicted worker tail' --cases inner-today inner-grids cover-home
 python3 gpu/perf/hl_review.py build/hl original policy
+python3 gpu/perf/hl_review.py build/hl original > build/original-replayed.jsonl
 trial --trial training --profile baseline --split train --seed 1961 \
     --hypothesis 'Explore page boundaries' --cases inner-grids inner-app-library cover-home cover-today
 trial --trial heldout --profile clean --split validation --seed 9223 \
@@ -105,7 +106,11 @@ to these checks. The review tool never promotes a candidate.
   and internal stalls. Queue wait is scheduled to GPU start for canvas command buffers.
   Earlier XR10 overlap includes all work in such buffers. Do not sum overlapping
   windows or subtract quantiles as though they were paired. Sampled probes cannot
-  furnish per-frame cost. Request intervals do not identify CA's internal tier.
+  furnish per-frame cost. Request intervals include consecutive
+  drawn swaps in the command window. They do not identify CA's internal tier.
+  The deadline test joins by swap ID and compares durations within each clock
+  domain. If enqueue-to-send exceeds the guest's remaining time at submission,
+  the request was late by host delivery. This gives a lower bound on misses.
 * CPU ticks and KGSL readings are device-wide. Panel PSS excludes other guest processes.
   Battery readings while charging cannot establish power consumption. Keep absolute
   power unknown without independent instrumentation.

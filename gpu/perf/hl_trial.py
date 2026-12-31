@@ -156,7 +156,7 @@ def episode(args, props, output, case, i):
         raise
     finally:
         record(output, row)
-        print(slug, row['result'], row.get('metrics', {}).get('fps'), flush=True)
+        print(slug, row['result'], 'window_fps', row.get('metrics', {}).get('window_fps'), flush=True)
 
 
 def main():

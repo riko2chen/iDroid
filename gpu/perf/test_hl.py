@@ -85,3 +85,22 @@ class Evaluation(unittest.TestCase):
         self.assertEqual(sample['late_before_delivery'], 1)
         self.assertEqual(sample['joined'], 1)
         self.assertEqual(metrics.cadence([one, one], 1, start, sent)['joined'], 0)
+
+    def test_vote_is_not_presentation_and_idle_tail_is_excluded(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'present.log'
+            path.write_text('input_start 1\ninput_end 100000001\n'
+                            'sf: ns=1000000\nsf: ns=50000000\n')
+            gpu = path.with_name('gpu-host')
+            gpu.write_text(''.join(f'frame: op=swap id=1 swap_ns={t} id=1 swap={i} a state=drawn ok\n'
+                                   for i, t in enumerate([1, 1000000, 100000010], 1)))
+            kernel = path.with_name('ikernel')
+            kernel.write_text('idroid ca demand reason=drag\n'
+                              'idroid ca demand stop periods_60_80_120_other=0:0:20:0\n' +
+                              ''.join(f'duo cadence: display=0 swap={i} submitted={t} requested={t+1}\n'
+                                      for i, t in enumerate([1, 200001, 5550000], 1)))
+            m = metrics.analyze(path, gpu, kernel, False)
+            self.assertEqual(m['window_fps'], 20)
+            self.assertEqual(m['vote_trace']['completed_periods']['120'], 20)
+            self.assertTrue(m['vote_trace']['last_event_stop'])
+            self.assertEqual(m['request_intervals'], {'120': 1})

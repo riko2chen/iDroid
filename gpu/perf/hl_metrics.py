@@ -170,7 +170,20 @@ def analyze(sf, data, kernel, inner):
         if path and Path(path).is_file():
             lines.extend(Path(path).read_text(errors='replace').splitlines())
     # Traced runs have separate overhead. Do not splice them into clean FPS.
-    v = duo_cadence.sample(lines, int(inner))
+    groups, glass, _, sfset, _, swaps, _, _ = duo_glass.collect(lines + log)
+    # Log tails can include idle CA ticks recorded while pulling the host trace.
+    # Use the drawn swap anchor on the Android clock to keep whole pairs.
+    events = [line for line in lines if (m := duo_cadence.CADENCE.search(line))
+              and lo <= swaps.get(int(m[2]), -1) < hi]
+    v = duo_cadence.sample(events, int(inner))
+    tracing = [line for line in lines if 'idroid ca demand ' in line]
+    if tracing:
+        rates = [tuple(map(int, match.groups())) for line in tracing if
+                 (match := re.search(r'periods_60_80_120_other=(\d+):(\d+):(\d+):(\d+)', line))]
+        timing['vote_trace'] = dict(
+            reasons=dict(Counter(m[1] for line in tracing if (m := re.search(r'reason=(\w+)', line)))),
+            stops=len(rates), last_event_stop='demand stop' in tracing[-1],
+            completed_periods=dict(zip(('60', '80', '120', 'other'), map(sum, zip(*rates)))))
     req = Counter()
     for value in v['request']:
         tier = min((60, 80, 120), key=lambda hz: abs(value - 1000 / hz))
@@ -184,7 +197,6 @@ def analyze(sf, data, kernel, inner):
     coverage = Path(sf).with_name('pass-coverage')
     if coverage.exists() and coverage.read_text() != 'full' and timing['gpu']:
         timing['gpu'] = {'probe': True}
-    groups, glass, _, sfset, _, swaps, _, _ = duo_glass.collect(lines + log)
     delivered = {swap: sent for _, group in groups for (_, swap), sent in group.items()
                  if lo <= swaps.get(swap, -1) < hi}
     timing['deadline'] = cadence(lines, int(inner), swaps, delivered)
