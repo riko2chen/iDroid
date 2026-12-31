@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riko <symeonchen@gmail.com>
+Date: Wed, 30 Dec 2026 21:51:27 -0800
+Subject: [PATCH] Tests: Exercise XR10 scratch without raster ordering as well
+
+Upstream-Status: Pending
+Signed-off-by: Riko <symeonchen@gmail.com>
+---
+ .../metal2vulkan-runtime/src/tests/labels.rs  |  1 +
+ .../src/tests/two_plane_targets.rs            | 20 +++++++++++++++----
+ 2 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/crates/metal2vulkan-runtime/src/tests/labels.rs b/crates/metal2vulkan-runtime/src/tests/labels.rs
+index 289ebf970ad34fa2f39cd5b63a4ab2648c2a35e4..52530fd2e422a8bfd939a2e70854baf7983a1eb4 100644
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -1432,6 +1432,7 @@ labels! {
+     TransientResolveSecondariesFreed = "transient_resolve_secondaries_freed",
+     TransientResolveSecondaryPool = "transient_resolve_secondary_pool",
+     TwoPlaneClearScratch = "two_plane_clear_scratch",
++    TwoPlaneClearScratchWithoutRasterOrder = "two_plane_clear_scratch_without_raster_order",
+     TwoPlaneFourColorFetch = "two_plane_four_color_fetch",
+     TwoPlaneHandleEdge = "two_plane_handle_edge",
+     TwoPlaneHeapAlias = "two_plane_heap_alias",
+diff --git a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+index 235ce782875ae4ce3303bd729960484b04aaebe6..f3b525348bc0967e81d95ce1f8232ae30838ffe5 100644
+--- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
++++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+@@ -230,7 +230,7 @@ mod on_device {
+     /// including outside the draw's scissor and when the first rendering resumes after a split.
+     #[test]
+     fn xr10_clear_can_discard_only_memoryless_scratch() {
+-        use crate::tests::command::on_device::{each_device_and_without, Without};
++        use crate::tests::command::on_device::each_device_with;
+         use crate::{ScissorRect, StoreAction};
+         let Some(groups) = library(&engine_dir().join("color_groups.ll")) else {
+             return;
+@@ -246,8 +246,7 @@ mod on_device {
+         pipeline.fragment = Some(function("cg_five"));
+         pipeline.color_attachments[0] = Some(ColorAttachmentDescriptor::new(TWO));
+         pipeline.color_attachments[1] = Some(ColorAttachmentDescriptor::new(format));
+-        let label = Label::TwoPlaneClearScratch;
+-        each_device_and_without(label, Without::FeedbackLoop, |name, _, device| {
++        let check = |name: &str, _: &crate::Instance, device: Device| {
+             let state = state(name, &device, &pipeline);
+             let _indices = device.grant_indices(IndexClass::Texture, 1, 1).unwrap();
+             let output = target(&device, 1);
+@@ -281,6 +280,9 @@ mod on_device {
+                     height: u64::from(SIDE / 2),
+                 });
+                 encoder.draw_primitives(PrimitiveType::Triangle, 0, 3, 1, 0).unwrap();
++                if device.core().use_inputs(1) || device.core().secondary_in_dynamic_rendering {
++                    assert!(encoder.stores_deferred());
++                }
+                 if interrupt {
+                     encoder.interrupt_for_test().unwrap();
+                     assert!(!encoder.stores_deferred());
+@@ -310,7 +312,17 @@ mod on_device {
+                 (outside_color, outside_alpha),
+                 codes(CLEAR.map(|v| through_half(v as f32)))
+             );
+-        });
++        };
++        each_device(Label::TwoPlaneClearScratch, check);
++        // The feedback loop selects dynamic rendering when raster order is unavailable.
++        each_device_with(
++            Label::TwoPlaneClearScratchWithoutRasterOrder,
++            || DeviceOptions {
++                without: &[ash::ext::rasterization_order_attachment_access::NAME],
++                ..DeviceOptions::default()
++            },
++            check,
++        );
+     }
+ 
+     /// The colour blend takes the stored alpha from the second plane where a

@@ -191,7 +191,7 @@ HOST_SETUP = r"""
 constexpr int32_t kIOReturnUnsupported=-1,kIOReturnSuccess=0;
 constexpr unsigned kHiddenPresentWaitMs=100;
 static unsigned posts=0,shows=0;
-struct FrameTrace{};
+struct FrameTrace{uint32_t swap = 0;};
 struct PresentStage{
  explicit PresentStage(FrameTrace*){}
  void locked(){}

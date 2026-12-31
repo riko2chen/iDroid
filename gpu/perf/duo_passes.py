@@ -38,6 +38,7 @@ def analyze(lines, canvas):
     times = defaultdict(list)
     counts = Counter()
     buffers = []
+    canvas_buffers = []
     for line in lines:
         header = HEADER.search(line)
         if not header:
@@ -66,6 +67,11 @@ def analyze(lines, canvas):
                 times[stage].append(int(ns) / 1e6)
         if xr and header[1] != '?':
             times['XR10-buffer'].append(int(header[1]) / 1e6)
+            if len(xr) == 1:
+                action = xr[0][1]
+                if action in ('Clear+Store', 'Load+Store') and xr[0][2] != '?':
+                    name = 'single-clear' if action == 'Clear+Store' else 'single-reload'
+                    times[name].append(int(xr[0][2]) / 1e6)
             if (len(xr) == 2 and xr[0][0] == xr[1][0]
                     and xr[0][1] == 'Clear+Store' and xr[1][1] == 'Load+Store'
                     and all(ns != '?' for _, _, ns in xr)):
@@ -78,6 +84,7 @@ def analyze(lines, canvas):
             start, record, commit, scheduled, retired = map(int, stamps.groups())
             if 0 < record <= commit <= scheduled <= start <= retired:
                 buffers.append((start, start + int(header[1]), scheduled, pair))
+                canvas_buffers.append((start, start + int(header[1]), scheduled, bool(xr)))
                 if pair:
                     times['pair-record'].append((commit - record) / 1e6)
                     times['pair-submit'].append((scheduled - commit) / 1e6)
@@ -91,6 +98,13 @@ def analyze(lines, canvas):
         times['queue-covered'].append(covered / 1e6)
         times['queue-prior-pair'].append(earlier / 1e6)
         times['queue-uncovered'].append((wait - covered) / 1e6)
+    # The same target can be cleared in one buffer and reloaded in another.
+    # Include every full-size XR10 buffer without guessing a swap from timing.
+    for wait, covered, earlier in queue_windows(canvas_buffers):
+        times['canvas-wait'].append(wait / 1e6)
+        times['canvas-prior-xr'].append(earlier / 1e6)
+        times['canvas-prior-other'].append((covered - earlier) / 1e6)
+        times['canvas-uncovered'].append((wait - covered) / 1e6)
     return times, counts
 
 

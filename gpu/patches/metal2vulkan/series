@@ -107,3 +107,5 @@ Runtime-allow-scratch-discard-on-single-sample-XR10-.patch
 Runtime-trace-texture-dependencies-in-sampled-passes.patch
 Runtime-sample-XR10-draw-batches-with-bounded-timest.patch
 Runtime-attribute-sampled-XR10-coordinates-to-live-t.patch
+Runtime-Discard-transient-XR10-scratch-on-clear-and-.patch
+Tests-Exercise-XR10-scratch-without-raster-ordering-.patch

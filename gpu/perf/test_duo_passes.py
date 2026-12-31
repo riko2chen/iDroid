@@ -45,6 +45,22 @@ class PassTrace(unittest.TestCase):
         self.assertEqual(times['pair-reload'], [2, 2])
         self.assertEqual(counts['invalid-timeline'], 1)
 
+    def test_standalone_reload_includes_prior_clear_and_other_work(self):
+        def row(start, scheduled, fmt, action):
+            return (f'm2v-passes start={start}000000 ns=3000000 truncated=false recording=1 '
+                    f'commit=2 scheduled={scheduled}000000 retiring=20000000 '
+                    f'R10x20/0#1,{fmt},Private,{action}+Store>1+0@0=2000000')
+        rows = [row(10, 3, 'RGB10A82PXR10', 'Load'), row(2, 1, 'RGB10A82PXR10', 'Clear'),
+                row(6, 4, 'BGRA8Unorm', 'Clear')]
+        times, _ = analyze(rows, '10x20')
+        self.assertEqual(times['single-clear'], [2])
+        self.assertEqual(times['single-reload'], [2])
+        self.assertEqual(times['canvas-wait'], [7])
+        self.assertEqual(times['canvas-prior-xr'], [2])
+        self.assertEqual(times['canvas-prior-other'], [3])
+        self.assertEqual(times['canvas-uncovered'], [2])
+        self.assertNotIn('queue-window', times)
+
     def test_missing_timestamps_are_not_zero(self):
         header = 'm2v-passes start=? ns=? truncated=false '
         draw = 'R10x20/0#99,RGBA8Unorm,Private,DontCare+Store>2+0@0='

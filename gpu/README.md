@@ -582,6 +582,15 @@ only one tile, with the first interval absorbing nearly the entire pass.
 Check against a direct-rendering run before attributing costs. Neither
 draw counts nor timestamp positions reveal sampled texel coordinates.
 
+For the first XR10 composition, `M2V_TRACE_PASSES=17:first` marks the
+start of the first draw part and the ends of up to eight draw parts on
+Clear+Store. Each `first` record gives the span index, draw ordinal
+(zero before the first draw), elapsed nanoseconds and full span duration
+in nanoseconds. The matching `firstdraw` record identifies the pipeline,
+topology, element and instance counts, colour mask, framebuffer fetch,
+bound texture count and clipped bounds. These bounds may cover more
+pixels than the triangles. Compare costs with a run without markers.
+
 For actual fragment shader coordinates, start a diagnostic boot with
 `M2V_TRACE_PASSES=63:uv=auto` and run
 `python3 gpu/perf/duo_uv.py home.log settings.log` on the GPU host logs.
@@ -603,6 +612,20 @@ filter support. Track destination validity per backing image and display generat
 When any region or source dependency is unknown, render that pass in full. Keep the
 frame-wide render on layout or orientation changes until the new destination is valid.
 
+To measure app transitions on a settled portrait Home Screen, run
+`gpu/perf/app-transition.py X Y --window-ms 1500 --trace transition.sf`
+with the current app icon coordinates. This opens the app and sends Back.
+Use `--open-only` to leave it open and `--analyze transition.sf` to replay
+the observations offline. The reported gaps are between distinct buffers
+actually presented for the iDroid layer. Reject runs that did not settle or
+lost frame history. SurfaceFlinger can publish the final idle frame late.
+To exclude it, build `gpu/perf/monotonic-ns.c` with the NDK's
+`aarch64-linux-android29-clang`, push the executable to
+`/data/local/tmp/idroid-monotonic` and pass
+`--clock /data/local/tmp/idroid-monotonic`. This reports an upper bound
+from before the input command to the first new buffer. Background updates
+can appear in the same window. Check the actual transition separately.
+
 For a Duo comparison, pass `--env` and `M2V_TRACE_PASSES=4` on separate
 lines in `files/duo/gpu-host.args` on both boots. Save the host log slice
 covering each identical drag as described above. Run
@@ -623,11 +646,14 @@ counting overlapping regions once, earliest start first. `queue-prior-pair`
 is the portion attributed to buffers containing another XR10 pair, including
 other commands in those buffers. `queue-uncovered` is the remainder. Missing
 samples increase it, and covered time may include stalls. Compare the means
-on these matching windows, not sums of percentiles. Do not assign a sampled buffer to a swap by
+on these matching windows. The parallel `canvas-wait` breakdown covers all
+full-size XR10 buffers, including single passes. `canvas-prior-xr` and
+`canvas-prior-other` identify overlap with earlier XR10 and other buffers.
+Keep `canvas-uncovered` separate from measured GPU work. Do not assign a sampled buffer to a swap by
 proximity alone. The slot counts exclude the separate alpha plane. An XR10 target in
 slot zero with just one extra plane can keep both planes while unused
 trailing Memoryless colours are removed. For a single-sample XR10
-Load+Store pass with a scratch colour still in use, the final store
+Clear+Store or Load+Store pass with a scratch colour still in use, the final store
 can discard that colour if the ordinary Memoryless checks allow it.
 Both persistent planes still store. Interrupted passes retain the
 scratch data until the final draw. RGBA8 groups full-size 8-bit passes by format,
