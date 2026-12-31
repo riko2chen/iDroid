@@ -211,6 +211,7 @@ jobs:
           mkdir -p build/host/java-classes
           javac --release 8 -encoding UTF-8 -Xlint:all -Xlint:-options -d build/host/java-classes \
             app/src/dev/idroid/panel/PhoneDisplay.java tests/android/PhoneDisplayTest.java \
+            app/src/dev/idroid/panel/FileWrites.java tests/host/FileWritesTest.java \
             app/src/dev/idroid/panel/DeviceTier.java tests/android/DeviceTierTest.java \
             app/src/dev/idroid/panel/AudioCatchUp.java tests/android/AudioCatchUpTest.java \
             app/src/dev/idroid/panel/DesktopShape.java tests/android/DesktopShapeTest.java \
@@ -224,6 +225,7 @@ jobs:
             tests/host/PackageBootstrapTest.java tests/android/PackageDownloadTest.java \
             app/src/dev/idroid/panel/PosterCache.java tests/android/PosterCacheTest.java \
             app/src/dev/idroid/panel/IconCache.java tests/android/IconCacheTest.java \
+            app/src/dev/idroid/panel/ByteSize.java tests/android/ByteSizeTest.java \
             app/src/dev/idroid/panel/MacDesktop.java tests/android/MacDesktopTest.java \
             app/src/dev/idroid/panel/ScrollPacing.java tests/android/ScrollPacingTest.java \
             app/src/dev/idroid/panel/TouchpadScroll.java tests/android/TouchpadScrollTest.java \
@@ -289,7 +291,7 @@ jobs:
             app/src/dev/idroid/panel/DuoTurns.java tests/android/DuoTurnsTest.java \
             app/src/dev/idroid/panel/ColorTransformState.java tests/android/ColorTransformStateTest.java \
             app/src/dev/idroid/panel/CellularMapping.java tests/android/CellularMappingTest.java
-          for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest DeviceTierTest AudioCatchUpTest DesktopShapeTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest TouchpadScrollTest MacKeyMapTest \
+          for cls in PackageBootstrapTest PackageDownloadTest PhoneDisplayTest DeviceTierTest AudioCatchUpTest DesktopShapeTest PosterCacheTest IconCacheTest ByteSizeTest MacDesktopTest ScrollPacingTest TouchpadScrollTest MacKeyMapTest \
                      AudioIdlePolicyTest AudioReconnectPolicyTest AlarmPairTest CountdownPairTest StopwatchPairTest \
                      ExternalTrackpadTest ExternalTouchTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \
                      BluetoothSinkTest BluetoothHandoffTest TorchLinkTest FirmwareChunkLogTest \
@@ -302,7 +304,7 @@ jobs:
                      PenStateTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \
                      UpdateSiteTest UpdateFeedTest UpdateVersionTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest BatteryPromptTest LockScreenTest ColorTransformStateTest CellularMappingTest BluetoothSbcTest BluetoothRfcommTest PinTest AndroidFolderStreamTest \
-                     LogTailTest DuoTurnsTest; do
+                     LogTailTest DuoTurnsTest FileWritesTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
           # Against small stand-ins for Android's classes, which are kept out of the other tests.
