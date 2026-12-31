@@ -25,9 +25,13 @@ errors for other files. Keep this fix in the base when reproducing Duo results.
 The [toolchain merge](https://github.com/riko2chen/iDroid/commit/142f73505e6efaad137b61a4abf46a86acf49b34)
 takes [main at c3754675](https://github.com/tiann/iDroid/commit/c3754675e06c5048bf496fdeb2d987f20a8e3a00),
 including the default NDK r30 transition [#5970](https://github.com/tiann/iDroid/pull/5970).
-The vivo APK tested at `cd251c87` used NDK r29. It contains the panel-specific
-status bar correction on top of `6e2bb756`. The subsequent lab, measurement and
-toolchain changes are separate from that installed build.
+The four merges bring in 510 mainline commits since the common ancestor. No additional
+open PR was imported during this sync. The following adjustments belong to the fork.
+
+| Merged mainline change | Follow-up on vivo-duo | Reproduction notes |
+| --- | --- | --- |
+| [#5914](https://github.com/tiann/iDroid/pull/5914) · Dynamic Island default | [cd251c87](https://github.com/riko2chen/iDroid/commit/cd251c87b18586cbfa2a7fdb169d676b4251a63e) and [075ad957](https://github.com/riko2chen/iDroid/commit/075ad957d7e8d753440f6b3ea5aa4dacc65e531b) | Preserve the Duo split fallback. Its two live displays can ask for different widths concurrently. The second build separates their metrics. Both local device builds used NDK r29. Only the second includes the r30 default from main. |
+| [#5954](https://github.com/tiann/iDroid/pull/5954) · daemon package resolution | [f75c73e9](https://github.com/riko2chen/iDroid/commit/f75c73e9de2c1bd15b32d54e2cabbe5026489186) | ArchiveKit moved from 1.0.0 to 1.0.2. The fork stages the binary on Linux for the self-hosted Mac. Read its URL and checksum from the locked revision. This workflow is specific to the fork. |
 
 ### Open dependencies
 
@@ -75,6 +79,8 @@ a claim that the old and new patches are byte-identical.
 
 1. Refresh the two PRs against their **own** base repositories. Record new heads and any
    merge commit in a dated entry. Keep the original hashes, including after a force push.
+   For every additional unmerged dependency record the repository, PR number, head and
+   base branches, full head SHA, import or adaptation commit, purpose and current status.
 2. Check reachability against the intended base. A squash or reimplementation can have
    different ancestry. In that case inspect the actual diff and the corresponding merge.
 3. Branch from the intended base, carry only the necessary changes and credit the sources
@@ -87,7 +93,8 @@ gh pr view 2 -R tiiime/iDroid --json state,baseRefName,headRefOid,mergeCommit
 git fetch upstream main
 for head in edf9ae8c0861454a086eaaef60b48675cd0c240e 92dc3b49f5c67147cb363321d334b07c1d5d94a2
 do
-    git branch -a --contains "$head"
+    git merge-base --is-ancestor "$head" HEAD && echo "$head is in this branch"
+    git merge-base --is-ancestor "$head" upstream/main && echo "$head is in main"
 done
 git diff --stat upstream/main...HEAD
 ```
