@@ -519,6 +519,18 @@ Metal load and store, then initial Vulkan load and store numbers. For example
 render encoder. Each interval includes preceding GPU stalls. A sample fits 256 intervals
 and reports truncation. Leave the variable unset for frame-rate comparisons.
 
+For a Duo comparison, pass `--env` and `M2V_TRACE_PASSES=4` on separate
+lines in `files/duo/gpu-host.args` on both boots. Save the host log slice
+covering each identical drag as described above. Run
+`python3 gpu/perf/duo_passes.py 1688x1902 before.log after.log`.
+The slot histogram counts full-canvas XR10 encoders. XR10-buffer counts
+each sampled command buffer containing such an encoder once, including
+its other operations. RGBA8 groups full-size 8-bit passes by format,
+which alone does not identify the final display pass. Do not add these
+percentiles together. Compare at the same thermal status and check
+presentation separately with tracing off. Remove the added arguments
+afterwards.
+
 For a device loss, use `--trace-pipelines` to log the guest pipeline IDs and their
 shader names at creation. Match a pipeline state ID in the driver's outstanding work
 to a `pipeline 0x…` line from the same run. This works even if the command buffer
